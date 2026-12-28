@@ -156,6 +156,7 @@ assert.equal(restrictedCtx.restrictedTab, "logs");
     vm.runInContext(`BTViews.console.start(); BTViews.console.state(${JSON.stringify(snapshot)});`, pageCtx);
     const pane = { req: "#p-req", stats: "#p-stats", slots: "#p-slots", hw: "#p-hw" }[tabName];
     if (pane) assert.ok(getEl(pane).innerHTML.length > 100, `${tabName}: the pane was not drawn`);
+    if (tabName === "hw") assert.match(getEl(pane).innerHTML, /Basalt-ERIS.*abc1234/);
     if (tabName === "slots") {
       assert.doesNotMatch(getEl(pane).innerHTML, /class="reps"/);
       // The same offloaded share on two cards, first as peers and then as independent replicas with their own slots.
@@ -188,9 +189,11 @@ assert.equal(restrictedCtx.restrictedTab, "logs");
   const mapMutations = { cls: 0, op: 0 };
   const cancelledAnims = [];
   let rafId = 0, rafQueue = [], cancelledRafs = [];
+  let arcStrokes = 0, now = 0, reduceMotion = false;
   const canvasStub = {
     width: 0, height: 0, isConnected: true,
-    getContext: () => ({ setTransform() {}, clearRect() {}, beginPath() {}, moveTo() {}, lineTo() {}, closePath() {}, fill() {}, stroke() {} }),
+    getContext: () => ({ setTransform() {}, clearRect() {}, save() {}, restore() {}, beginPath() {}, moveTo() {}, lineTo() {}, closePath() {}, fill() {},
+      stroke() { if (this.strokeStyle === "#f6ffff") arcStrokes++; } }),
   };
   function makePolygon() {
     let cls = null, fillOpacity = "";
@@ -242,13 +245,15 @@ assert.equal(restrictedCtx.restrictedTab, "logs");
     for (let r = 0; r < rounds; r++) {
       const batch = rafQueue;
       rafQueue = [];
-      for (const item of batch) if (!item.cancelled) item.fn(100 * (r + 1));
+      now += 50;
+      for (const item of batch) if (!item.cancelled) item.fn(now);
     }
   };
   const visCtx = vm.createContext({
     ...ctx,
     document: doc,
-    matchMedia: () => ({ matches: false }),
+    matchMedia: () => ({ matches: reduceMotion }),
+    performance: { now: () => now },
     requestAnimationFrame: fn => { const item = { id: ++rafId, fn, cancelled: false }; rafQueue.push(item); return item.id; },
     cancelAnimationFrame: id => { cancelledRafs.push(id); for (const item of rafQueue) if (item.id === id) item.cancelled = true; },
   });
@@ -280,6 +285,7 @@ assert.equal(restrictedCtx.restrictedTab, "logs");
   flushRafs(1);
   assert.equal(expMap.classList.contains("eased"), true, "transitions enable once visible map settles");
 
+  assert.ok(arcStrokes > 0, "live routing draws the electrical channel");
   // Hiding the tab drops .eased, cancels in-flight map animations and pauses the canvas rAF loop.
   expMap.fakeAnims = [{ cancel: () => cancelledAnims.push("a1") }, { cancel: () => cancelledAnims.push("a2") }];
   const reqBeforeHide = getVisEl("#p-req").innerHTML;
@@ -327,6 +333,24 @@ assert.equal(restrictedCtx.restrictedTab, "logs");
   fire("visibilitychange");
   flushRafs(2);
   assert.equal(expMap.classList.contains("eased"), true);
+  const live = makeSnap("r_4", [0, 2, 0, 2], [10, 50, 20, 40], [5, 10, 2, 8]);
+  function display(snapshot) {
+    visCtx.BTViews.console.state(snapshot);
+    fire("visibilitychange");
+    arcStrokes = 0;
+    flushRafs(4);
+    return arcStrokes;
+  }
+  const idle = { ...live, live: { state: "idle" }, slots: [] };
+  assert.equal(display(idle), 0, "stale routing counts do not power arcs after the request");
+  assert.ok(display({ ...idle, live: { state: "reading" } }) > 0, "prompt processing powers arcs");
+  const dense = { ...live, experts_map: { ...live.experts_map, kind: "weights" } };
+  assert.ok(display(dense) > 0, "dense model sweeps share the electrical effect");
+  reduceMotion = true;
+  assert.equal(display(live), 0, "reduced motion keeps only the heat map");
+  reduceMotion = false;
+  assert.ok(display(live) > 0, "restoring motion resumes live arcs");
+  assert.equal(display(null), 0, "disconnect stops the effect");
   visCtx.BTViews.console.stop();
   assert.equal(expMap.classList.contains("eased"), false);
   assert.equal((listeners.get("visibilitychange") || new Set()).size, 0, "stop() unregisters visibilitychange");

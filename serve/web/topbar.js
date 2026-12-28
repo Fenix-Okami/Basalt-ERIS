@@ -127,7 +127,7 @@ const BTBar = (function () {
     if (!b || !b.version) return "";
     const text = buildText(b), copy = t("topbar.copyBuild");
     return `<button type="button" class="ver${copiedBuild ? " ok" : ""}" data-k="ver" data-act="ver" title="${esc(copy)}" aria-label="${esc(`${text}, ${copy}`)}">`
-      + `v${esc(b.version)}${copiedBuild || b.commit ? `<span class="vtip" aria-hidden="true">${esc(copiedBuild ? t("topbar.copied") : b.commit)}</span>` : ""}</button>`;
+      + `<span class="release">v${esc(b.version)}</span>${copiedBuild || b.commit ? `<span class="vtip" aria-hidden="true">${esc(copiedBuild ? t("topbar.copied") : b.commit)}</span>` : ""}</button>`;
   };
   const rowWord = m => m.asleep && m.status.value === "loaded" ? t("ui.asleep") : WORD()[m.status.value] || m.status.value;
   const kt = n => n >= 1048576 ? `${+(n / 1048576).toFixed(1)}M` : n >= 1024 ? `${Math.round(n / 1024)}k` : String(n);   // a context length: 32768 reads 32k, 1048576 1M
@@ -139,7 +139,7 @@ const BTBar = (function () {
     return m.id === ((M && M.engine) || {}).model && (live.state === "reading" || live.state === "generating" || live.queued > 0);
   }
 
-  // a model row's two icon buttons, each orange (on) while its state holds, its tooltip the action a click takes: power (loaded:
+  // a model row's two icon buttons, each cyan (on) while its state holds, its tooltip the action a click takes: power (loaded:
   // Unload, which asks for its check first; else Load) and sleep (asleep: Wake up; else Sleep, off while not loaded). While the
   // model serves, Unload and Sleep are off with the reason; while any load or control is in flight, every icon is off
   function rowView(m, v) {
@@ -246,8 +246,9 @@ const BTBar = (function () {
     return pp(" r sm", `<button type="button" class="mi" data-k="s:best" data-act="best"${can ? "" : ` disabled title="${esc(t("topbar.shareNeeds"))}"`}><span class="tx">${esc(t("topbar.bestSession"))}</span></button>`
       + `<button type="button" class="mi" data-k="s:bench" data-act="bench"><span class="tx">${esc(t("topbar.bench"))}</span></button>`, t("topbar.share"));
   }
+  const brand = `<a class="brand" href="./" data-view="console" data-k="brand"><img src="web/mark.svg" alt=""><span class="wordmark" dir="ltr">Basalt<span>-ERIS</span></span></a>`;
   function markup() {
-    if (locked && !M) return `<a class="brand" href="./" data-view="console" data-k="brand"><img src="web/mark.svg" alt=""><span class="wordmark">Basalt-Ada</span></a>${verTag()}<span class="locked">${esc(t("ui.locked"))}</span>`;
+    if (locked && !M) return `<div class="signature">${brand}${verTag()}</div><span class="locked">${esc(t("ui.locked"))}</span>`;
     const v = view();
     if (v.name) lastName = v.name;
     const nm = v.name || (v.off ? lastName : "");
@@ -263,7 +264,7 @@ const BTBar = (function () {
     const icon = (k, label, svg, attrs, cls = "") => `<button type="button" class="tb${cls}" data-k="${k}" ${attrs} title="${esc(label)}" aria-label="${esc(label)}">${svg}</button>`;
     const menu = (k, label, svg, pop) => `<div class="dd"${open === k ? " data-open" : ""}>${icon(k, label, svg, `data-dd="${k}" aria-haspopup="menu" aria-expanded="${open === k}"`)}${open === k ? pop(v) : ""}</div>`;
     const chatOpen = typeof BTChat !== "undefined" && !!BTChat && BTChat.isOpen();
-    return `<a class="brand" href="./" data-view="console" data-k="brand"><img src="web/mark.svg" alt=""><span class="wordmark">Basalt-Ada</span></a>${verTag()}<span class="sep"></span>`
+    return `<div class="signature">${brand}${verTag()}</div><span class="sep"></span>`
       + `<nav class="nav" aria-label="${esc(t("topbar.pages"))}"><a href="./" data-view="console"${cur("console")}>${esc(t("topbar.console"))}</a><a href="api-monitor" data-view="requests"${cur("requests")}>${esc(t("topbar.requests"))}${n}</a></nav>`
       + `<span class="grow"></span><div class="dd model"${open === "model" ? " data-open" : ""}>${modelBtn}${open === "model" ? modelPop(v) : ""}</div><span class="sep"></span>`
       + `<div class="tools">${icon("chat", t("topbar.chat"), ICO.chat, `data-act="chat" aria-expanded="${chatOpen}" aria-controls="chat"`)}${menu("share", t("topbar.share"), ICO.share, sharePop)}`
@@ -336,8 +337,12 @@ const BTBar = (function () {
   function init(el, which) {
     top = el; page = which;
     el.addEventListener("click", onClick);
-  // the path was taken at dispatch: a click on a row the bar then redrew still counts as inside
-    document.addEventListener("click", e => { if (!e.composedPath().includes(top)) closeAll(); });
+    // Use the same model menu and focus handling from the idle console and the header.
+    document.addEventListener("click", e => {
+      if (e.composedPath().includes(top)) return;
+      if (e.target.closest("#choose-model") && top.querySelector('[data-dd="model"]:enabled')) onClick(e);
+      else closeAll();
+    });
     document.addEventListener("keydown", onKey);
     render();
   }

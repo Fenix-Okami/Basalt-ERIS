@@ -18,7 +18,7 @@ const ahead = (o, k) => o == null ? undefined : o[k];
 let gid = 0;
 // a hardware chart: filled line between lo and hi; `limit` draws a dashed line at the top
 function sbChart(a, lo, hi, accent, limit) {
-  const id = `sbg${++gid}`, tint = accent ? "255,122,61" : "154,164,173";
+  const id = `sbg${++gid}`, tint = accent ? "72,227,255" : "138,178,208";
   const segs = lines(a, v => clamp(100 - (v - lo) / (hi - lo) * 100, 1, 99));
   return `<div class="sb-ch"><svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><defs><linearGradient id="${id}" x1="0" y1="0" x2="0" y2="1">`
     + `<stop offset="0" stop-color="rgba(${tint},.16)"/><stop offset="1" stop-color="rgba(${tint},.02)"/></linearGradient></defs>${baseLine}`
@@ -99,7 +99,7 @@ function drawHero(live, hist, reqs, best, slots, total) {
   fig($("#dec-v"), num(dec) ? dec.toFixed(1) : null, "tok/s");
   $("#dec-v").classList.toggle("idle", !liveDec);
   $("#dec-v").style.color = liveDec ? heatAt(Math.max(.56, clamp(dec / heatTop(best.decode && best.decode.tok_s, dec), 0, 1))) : "";
-  heroChart($("#dec-chart"), tail(hist.tok_s), liveDec ? "var(--accent)" : "var(--fg-2)", liveDec ? "rgba(255,122,61,.14)" : "rgba(154,164,173,.08)", dec);
+  heroChart($("#dec-chart"), tail(hist.tok_s), liveDec ? "var(--accent)" : "var(--fg-2)", liveDec ? "rgba(72,227,255,.14)" : "rgba(138,178,208,.08)", dec);
   hoverChart($("#dec-chart"), tail(hist.tok_s));
   const bd = best.decode, bp = bestRead(best, reqs), conv = M.conversation;
   const act = slots.filter(x => x.is_processing).length;
@@ -117,7 +117,7 @@ function drawHero(live, hist, reqs, best, slots, total) {
   $("#pre-v").classList.toggle("idle", !livePre);
   $("#pre-v").style.color = livePre ? heatAt(Math.max(.56, clamp(pre / heatTop(bp && bp.tok_s, pre), 0, 1))) : "";
   const pa = tail(hist.prefill_tok_s_mean).map(v => v > 0 ? v : v === 0 ? 0 : null);
-  heroChart($("#pre-chart"), pa, livePre ? "var(--accent)" : "var(--fg-2)", "rgba(154,164,173,.08)", pre);
+  heroChart($("#pre-chart"), pa, livePre ? "var(--accent)" : "var(--fg-2)", "rgba(138,178,208,.08)", pre);
   hoverChart($("#pre-chart"), pa);
   const lp = r && num(r.prompt_tokens) ? { tokens: fmt(r.prompt_tokens), seconds: num(r.prompt_ms) ? (r.prompt_ms / 1000).toFixed(2) : null } : null;
   const hit = r && r.prompt_tokens > 0 && num(r.reused) ? Math.round(r.reused / r.prompt_tokens * 100) : null;
@@ -214,7 +214,9 @@ function splitCells(tiers, n) {
 }
 function drawSplit(tiers, tip) {
   const cls = splitCells(tiers, SPLIT_CELLS);
+  XA.sweep = null;
   paintMap(cls, cls.map(() => ""));
+  actFeed(null);
   title($("#exp-map"), tip);
 }
 function drawExpertMap(map) {
@@ -228,17 +230,19 @@ function drawExpertMap(map) {
 }
 
 /* ---- the experts at work: a canvas over the cells draws the routing in every mode, over the tier colours. Each cell's lookups a second
-   (the server's map, once a second, the sum of its experts') set its heat, which rises fast and cools slowly in the ember scale of the decode
+   (the server's map, once a second, the sum of its experts') set its heat, which rises fast and cools slowly in the cyan scale of the decode
    number; between frames each cell sparks at its own measured rate (scaled down so the whole map sparks ~90 times a
-   second at most), and the busiest cells send out a hex ripple. Only drawn while there is heat, paused in a hidden tab;
-   prefers-reduced-motion keeps the heat and drops the sparks and ripples, one still frame a second. ---- */
-const XA = { sweep: null, cv: null, W: 0, H: 0, xs: null, ys: null, R: 0, sx: 0, rate: null, base: 0, scale: 1, heat: null, spark: null, rip: [], raf: 0, last: 0, spr: 0 };
+   second at most), and the busiest cells send out a hex ripple. Live requests also send arcs between cells.
+   Pause in a hidden tab and keep only static heat for reduced motion. ---- */
+const XA = { running: false, bolts: [], next: 0, sweep: null, cv: null, W: 0, H: 0, xs: null, ys: null, R: 0, sx: 0, rate: null, base: 0, scale: 1, heat: null, spark: null, rip: [], raf: 0, last: 0, spr: 0 };
 function actGeom(cv, W, H, xs, ys, R, sx) {
   const dpr = Math.min(2, devicePixelRatio || 1);
   cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
   cv.getContext("2d").setTransform(dpr, 0, 0, dpr, 0, 0);
   const n = xs.length, keep = XA.heat && XA.heat.length === n;
-  Object.assign(XA, { cv, W, H, xs, ys, R, sx, rip: [] });
+  // The map may leave margins inside the canvas, especially on narrow displays.
+  const bounds = { left: Math.min(...xs), right: Math.max(...xs), top: Math.min(...ys), bottom: Math.max(...ys) };
+  Object.assign(XA, { cv, W, H, xs, ys, R, sx, bounds, rip: [], bolts: [], next: 0 });
   if (!keep) { XA.heat = new Float32Array(n); XA.spark = new Float32Array(n); XA.rate = null; }
   actKick();
 }
@@ -266,7 +270,8 @@ function actKick() {
 }
 function actLoop(now) {
   XA.raf = 0;
-  if (!active || !XA.cv || !XA.cv.isConnected) return;
+  if (!active || !M || !XA.cv || !XA.cv.isConnected) return;
+  if (still()) { XA.bolts = []; XA.next = 0; actFrame(0); return; }
   const dt = Math.min(.1, (now - XA.last) / 1000);
   if (document.hidden) { XA.last = now; XA.raf = requestAnimationFrame(actLoop); return; }
   if (dt < .022) { XA.raf = requestAnimationFrame(actLoop); return; }   // ~45 frames a second is plenty
@@ -303,8 +308,84 @@ function sweepFrame(dt) {
   g.globalAlpha = 1;
   return busy;
 }
+// Forked discharges share the heat map's clock and coordinates. Choose endpoints once
+// per pulse so the current travels along one channel instead of flickering every frame.
+function discharge() {
+  const { xs, ys, heat, sx, bounds } = XA, n = xs.length;
+  const point = (x, y) => [clamp(x, bounds.left, bounds.right), clamp(y, bounds.top, bounds.bottom)];
+  const pick = () => Math.floor(Math.random() * n);
+  let start = pick();
+  for (let k = 0; k < 12; k++) {
+    const i = pick();
+    if (heat[i] > heat[start]) start = i;
+  }
+  const x = xs[start], y = ys[start], reach = Math.min(17 * sx, Math.max(sx, (bounds.right - bounds.left) * .5));
+  let end = start, best = -Infinity;
+  for (let k = 0; k < 24; k++) {
+    const i = pick(), d = Math.hypot(xs[i] - x, ys[i] - y);
+    const score = heat[i] * .42 - Math.abs(d / reach - 1);
+    if (i !== start && score > best) { end = i; best = score; }
+  }
+  // Midpoint displacement, tapered down to a fraction of a cell. Keep branches in the grid.
+  function channel(a, b, steps) {
+    const pts = [a];
+    function split(p, q, depth) {
+      if (!depth) { pts.push(q); return; }
+      const dx = q[0] - p[0], dy = q[1] - p[1], offset = (Math.random() - .5) * .5;
+      const m = point(p[0] + dx / 2 - dy * offset, p[1] + dy / 2 + dx * offset);
+      split(p, m, depth - 1); split(m, q, depth - 1);
+    }
+    split(a, b, steps);
+    return pts;
+  }
+  const tip = [xs[end], ys[end]], main = channel([x, y], tip, 5);
+  const forks = [7, 15, 21].map((at, k) => {
+    const p = main[at], angle = Math.atan2(tip[1] - y, tip[0] - x) + (k % 2 ? -1 : 1) * (.5 + Math.random());
+    const d = reach * (.12 + Math.random() * .21);
+    return { at, pts: channel(p, point(p[0] + Math.cos(angle) * d, p[1] + Math.sin(angle) * d), 3) };
+  });
+  return { main, forks, age: 0 };
+}
+function lightningFrame(dt) {
+  const g = XA.cv.getContext("2d"), unit = clamp(XA.R / 8, .72, 1.25);
+  XA.next -= dt;
+  if (XA.next <= 0) {
+    XA.bolts.push(discharge());
+    XA.next = .54 + Math.random() * .26;
+  }
+  g.save();
+  g.lineJoin = g.lineCap = "round";
+  for (const bolt of XA.bolts) {
+    const age = bolt.age += dt, head = Math.min(32, Math.ceil(age * 160));
+    const intensity = Math.min(1, age * 13) * Math.pow(Math.max(0, 1 - Math.max(0, age - .22) / .72), 1.6);
+    function trace(points, count, strength) {
+      if (count < 1) return;
+      g.beginPath(); g.moveTo(...points[0]);
+      for (let i = 1; i <= count; i++) g.lineTo(...points[i]);
+      function line(color, width, opacity) {
+        g.strokeStyle = color; g.lineWidth = width * unit * strength; g.globalAlpha = opacity * intensity * strength; g.stroke();
+      }
+      line("#005fe7", 11, .28); line("#007aed", 5, .7);
+      line("#46efff", 2.7, .95); line("#f6ffff", 1.25, 1);
+    }
+    for (const f of bolt.forks) trace(f.pts, Math.min(8, head - f.at), .62);
+    trace(bolt.main, head, 1);
+    for (const p of [bolt.main[0], bolt.main[head]]) {
+      g.globalAlpha = intensity; g.strokeStyle = "#a3fbff"; g.lineWidth = 1.15 * unit;
+      actHex(g, p[0], p[1], XA.R * .95); g.stroke();
+      g.fillStyle = "#fff"; actHex(g, p[0], p[1], 2.6 * unit); g.fill();
+    }
+  }
+  g.restore();
+  XA.bolts = XA.bolts.filter(b => b.age < .94);
+}
 function actFrame(dt) {
-  if (XA.sweep) return sweepFrame(dt);
+  const busy = XA.sweep ? sweepFrame(dt) : routingFrame(dt);
+  if (!dt || !XA.running || XA.heat.length < 2) return busy;
+  lightningFrame(dt);
+  return true;
+}
+function routingFrame(dt) {
   const g = XA.cv.getContext("2d"), n = XA.heat.length, R = XA.R, rate = XA.rate;
   g.clearRect(0, 0, XA.W, XA.H);
   const up = 1 - Math.exp(-dt / .25), down = 1 - Math.exp(-dt / 1.4), fade = Math.exp(-dt / .28);
@@ -325,7 +406,7 @@ function actFrame(dt) {
     const v = Math.max(h, s * .9);
     if (v > .01) busy = true;
     if (v < .04) continue;
-    // the cell: the ember scale by heat, a spark lifts it toward gold
+    // the cell: the cyan scale by heat, a spark lifts it toward white
     const col = heatAt(.3 + .56 * Math.min(1, h + s * .45));
     g.globalCompositeOperation = "source-over";
     g.globalAlpha = Math.min(1, v * 1.15);
@@ -337,7 +418,7 @@ function actFrame(dt) {
     if (v > .5) { g.globalAlpha = (v - .5) * .3; g.fillStyle = col; actHex(g, XA.xs[i], XA.ys[i], R * 2); g.fill(); }
   }
   g.globalCompositeOperation = "lighter";
-  // the ripples: an ember hex outline that widens and fades over ~0.9 s
+  // the ripples: a bright hex outline that widens and fades over ~0.9 s
   g.lineWidth = 1;
   XA.rip = XA.rip.filter(r => (r.a += dt / .9) < 1);
   for (const r of XA.rip) {
@@ -382,7 +463,6 @@ function drawExperts(eng, r, peers) {
     : map ? `<span>${esc(BTI18N.t('experts.shownLine', { shown: fmt(map.tier.length), total: fmt(map.total), per: fmt(Math.max(1, Math.round(map.total / map.tier.length))) }))}</span>`
     : `<span>${held ? esc(BTI18N.t('experts.heldInVramLine', { slots: fmt(Math.min(eng.expert_slots, eng.expert_total)), total: fmt(eng.expert_total) })) : ""}</span><span>${resident ? esc(BTI18N.t('experts.allInVram')) : hit == null ? (r ? esc(BTI18N.t('experts.noLookupsReported')) : esc(BTI18N.t('experts.noRequestYet'))) : esc(BTI18N.t('experts.lastRequestLookups'))}</span>`);
   if (map) return drawExpertMap(map);
-  actFeed(null);
   drawSplit(tiers, hit == null ? "" : [BTI18N.t('experts.splitTitle', { cells: SPLIT_CELLS }), held].filter(Boolean).join("\n"));
 }
 // the weights of a dense model, drawn like the experts: where they sit (VRAM, RAM, SSD), by bytes. The token embedding and the
@@ -576,16 +656,16 @@ function drawHw(hw, st, hist, eng) {
     + cells([R ? [esc(BTI18N.t('hardware.pageCache')), `${gib(R.page_cache)} <span class="u">GiB</span>`] : null,
       when(bw, [esc(BTI18N.t('hardware.ramBandwidth')), `${bw} <span class="u">GB/s</span>`]), held ? [esc(BTI18N.t('hardware.expertsInVram')), held, BTI18N.t('hardware.expertsHeldInVram')] : null, [esc(BTI18N.t('hardware.uptime')), esc(uptime())],
       [esc(BTI18N.t('hardware.driver')), st.driver ? `${esc(st.driver)} <span class="u">CUDA ${esc(st.cuda || "-")}</span>` : "-"],
-      eng.version ? ["Basalt-Ada", `${esc(eng.version)}${commit ? ` <span class="u">${esc(commit)}</span>` : ""}`] : null]);
+      eng.version ? ["Basalt-ERIS", `${esc(eng.version)}${eng.commit ? ` <span class="u">${esc(eng.commit)}</span>` : ""}`] : null]);
   html($("#p-hw"), `<div class="hw"><div class="hw-g">${gpus}</div><div class="hw-s">${sys}</div></div>`);
 }
 
 /* ---- the no-model screen saver: a field of basalt column tops seen from above, on its own. A soft band of light crosses it every ~40 s,
-   and now and then one column flares ember and cools back to stone over ~9 s. The mark's seven columns sit at the centre, its
-   middle one ember. Canvas at 8 frames a second, skipped while the tab is hidden and stopped when a model loads;
+   and now and then one column flares cyan and cools back to stone over ~9 s. The mark's seven columns sit at the centre, its
+   middle one cyan. Canvas at 8 frames a second, skipped while the tab is hidden and stopped when a model loads;
    prefers-reduced-motion draws one still frame. ---- */
 const SS = { on: false, timer: 0, cells: [], hot: [], mark: [], W: 0, H: 0, R: 19, t0: 0 };
-const STONE = [[26, 32, 37], [34, 42, 49], [40, 49, 58], [44, 53, 62], [31, 38, 44]];
+const STONE = [[7, 24, 38], [8, 31, 47], [10, 42, 63], [12, 51, 72], [7, 29, 47]];
 const mix = (a, b, f) => a.map((x, k) => Math.round(x + (b[k] - x) * f));
 function saverLayout() {
   const c = $("#ss"), r = c.getBoundingClientRect(), dpr = Math.min(2, devicePixelRatio || 1);
@@ -619,11 +699,11 @@ function saverFrame(still) {
   const heat = new Map(SS.hot.map(h => [h.i, 1 - (t - h.t) / 9]));
   SS.cells.forEach((c, i) => {
     const d = (c.x + c.y) - pos, band = Math.exp(-(d * d) / (2 * 200 * 200));
-    let col = mix(c.base, [92, 104, 116], band * .7);
-    if (SS.mark.includes(i)) col = mix(col, [70, 82, 94], .75);
+    let col = mix(c.base, [24, 108, 146], band * .7);
+    if (SS.mark.includes(i)) col = mix(col, [35, 111, 157], .75);
     const h = heat.get(i);
-    if (h != null) col = h > .7 ? mix([242, 102, 43], [255, 181, 71], (h - .7) / .3) : mix(col, h > .35 ? [242, 102, 43] : [184, 64, 26], Math.min(1, h / .35));
-    if (i === SS.mark[0]) col = [242, 102, 43];
+    if (h != null) col = h > .7 ? mix([72, 227, 255], [191, 247, 255], (h - .7) / .3) : mix(col, h > .35 ? [72, 227, 255] : [0, 107, 152], Math.min(1, h / .35));
+    if (i === SS.mark[0]) col = [72, 227, 255];
     hexPath(g, c.x, c.y, SS.R); g.fillStyle = `rgb(${col})`; g.fill();
   });
 }
@@ -667,11 +747,13 @@ function draw() {
   $(".hero").classList.toggle("empty", none);
   const noneEl = $("#none");
   if (noneEl.hidden !== !none) noneEl.hidden = !none;   // writing the same hidden fires an attribute mutation every tick
-  if (none && !$("#ss")) html($("#none"), `<canvas id="ss" aria-hidden="true"></canvas>`);
   saver(none);
   drawHero(live, hist, reqs, M.best || {}, slots, total);
   const gpus = M.hardware?.gpus || [], pool = !!M.replicas?.length;
+  XA.running = !none && (live.state === "generating" || live.state === "reading" || slots.some(s => s.is_processing));
+  if (!XA.running) { XA.bolts = []; XA.next = 0; }
   if (!none) drawExperts(eng, reqs[0], pool ? 0 : Math.max(0, gpus.length - 1));
+  else if (XA.raf) { cancelAnimationFrame(XA.raf); XA.raf = 0; }
   drawTabs(live, listed, slots, total, gpus);
   // only the open pane is drawn; the others are drawn when opened
   if (tab === "req") drawReq(live, listed, total);
@@ -927,6 +1009,7 @@ function start() {
 // hidden: close the stream, stop the frames and the saver; the DOM and the log lines stay as they are
 function stop() {
   active = false;
+  XA.bolts = []; XA.next = 0;
   document.removeEventListener("keydown", onKey);
   document.removeEventListener("visibilitychange", onVisibility);
   snapMap();
@@ -935,7 +1018,12 @@ function stop() {
   saver(false);
 }
 // the shell's state stream, while shown: null when the server is locked or offline
-function state(data) { M = data; if (data) scheduleDraw(); }
+function state(data) {
+  M = data;
+  if (data) return scheduleDraw();
+  XA.bolts = []; XA.next = 0; XA.running = false;
+  if (XA.cv) XA.cv.getContext("2d").clearRect(0, 0, XA.W, XA.H);
+}
 // the key was accepted: the log stream starts over with it
 function unlocked() { connectLogs(); }
 return { start, stop, state, unlocked, confirm };

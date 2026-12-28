@@ -322,9 +322,9 @@ for (const f of ["index.html"]) {
   // the build tag: from the state's build, idle with no engine facts; the version, the commit beside it for the hover
   ctx.BTBar.update({ live: { state: "idle", slots: {} }, engine: {}, models: [], build: { version: "0.8.0", commit: "4503d9a78a" } });
   assert.ok(bar.innerHTML.includes('aria-label="v0.8.0 (4503d9a78a), Copy version and commit"'), bar.innerHTML);
-  assert.ok(bar.innerHTML.includes('>v0.8.0<span class="vtip" aria-hidden="true">4503d9a78a</span></button>'), bar.innerHTML);
+  assert.ok(bar.innerHTML.includes('><span class="release">v0.8.0</span><span class="vtip" aria-hidden="true">4503d9a78a</span></button>'), bar.innerHTML);
   ctx.BTBar.update({ live: { state: "starting" }, engine: {}, models: [], build: { version: "0.8.0", commit: null } });
-  assert.ok(bar.innerHTML.includes('>v0.8.0</button>'), bar.innerHTML);   // no commit: no tip
+  assert.ok(bar.innerHTML.includes('><span class="release">v0.8.0</span></button>'), bar.innerHTML);   // no commit: no tip
   ctx.BTBar.update({ live: { state: "idle", slots: {} }, engine: { version: "0.8.0" }, models: [], build: null });
   assert.ok(!bar.innerHTML.includes('class="ver'), "the engine's facts are not the build");
   ctx.BTI18N.setLang("es");
