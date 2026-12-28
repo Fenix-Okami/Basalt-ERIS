@@ -1,10 +1,16 @@
-<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/basalt-ada-lockup-dark.png"><img src="assets/basalt-ada-lockup-light.png" alt="Basalt-Ada" width="460"></picture></p>
+# Basalt-ERIS
+
+<img src="serve/web/mark.svg" width="76" alt="Basalt-ERIS" align="right">
+
+Basalt-ERIS is a single-GPU inference fork of [Basalt-Ada](https://github.com/KurrynDev13/Basalt-Ada) for a Windows workstation with an RTX 4090, a Ryzen 9 9950X3D and 192 GB of RAM. The goal is to make long local conversations faster to start, edit and continue while preserving model quality and leaving room for the desktop. Each model is measured separately on ERIS.
+
+See the [hardware, tuning decisions and benchmark results](docs/eris.md) and the [paired Mistral quality results](docs/precision/mistral5.md#int8-prompt-products-on-ada). Build this repository from source for the ERIS changes. The web console uses the blue and cyan ERIS theme and shows activity in the expert grid during inference.
+
+## Upstream and supported models
 
 **Basalt-Ada** is the NVIDIA Ada Lovelace (`sm_89`) fork of [Basalt v0.10.0](https://github.com/jesdga95/basalt/tree/v0.10.0). It runs **Qwen3.8-Flash-Next**, **DeepSeek-V4.1-Flash**, **Qwen3.8-27B**, **Qwen4-35B-A3B**, **Qwen3.6-35B-A3B**, **Hy4-flash**, **Inkling 2 Mini**, **ERNIE-5.5-Flash**, **Gemma 4**, **GLM-5.3-Flash**, **Mistral 5 Nano** and **Muse Glimmer 1.5** locally on Linux and Windows x64. The main GPU must be an Ada Lovelace card (RTX 40-series). Mixture-of-experts models can keep additional experts in system RAM or on peer GPUs (including `-DPEER_AMPERE=ON` for `sm_86` peers). The server speaks the OpenAI and Anthropic APIs.
 
-<p align="center"><img src="docs/img/frontend.gif" alt="The Basalt-Ada web UI while a reply streams" width="720"></p>
-
-Fork issues and pull requests: [KurrynDev13/Basalt-Ada](https://github.com/KurrynDev13/Basalt-Ada). Upstream project: [basaltllm.com](https://basaltllm.com) and [Discord](https://discord.gg/HMakYWw9G6).
+[Basalt-ERIS on GitHub](https://github.com/Fenix-Okami/Basalt-ERIS) · [Parent fork](https://github.com/KurrynDev13/Basalt-Ada) · [basaltllm.com](https://basaltllm.com) and [Discord](https://discord.gg/HMakYWw9G6).
 
 <p align="center">
   <a href="https://github.com/sponsors/KurrynDev13"><img src="assets/donate/github.svg" height="44" alt="Sponsor on GitHub"></a>
@@ -34,19 +40,10 @@ Fork issues and pull requests: [KurrynDev13/Basalt-Ada](https://github.com/Kurry
 
 ## Quick start
 
-Either unpack a prebuilt archive (Linux and Windows x64) from a
-[release](https://github.com/KurrynDev13/Basalt-Ada/releases) and make the server's Python environment in its folder with
-[uv](https://docs.astral.sh/uv/getting-started/installation/):
+Build Basalt-ERIS from source. This also creates the Python environment and fetches [uv](https://docs.astral.sh/uv/getting-started/installation/) if needed.
 
 ```sh
-cd basalt-ada-vX.Y.Z-linux-x64
-uv sync                                 # .venv with the packages uv.lock pins, and a Python 3.12+ if the machine has none
-```
-
-Or build from source, which also makes `.venv` (and fetches uv when it is not installed):
-
-```sh
-git clone https://github.com/KurrynDev13/Basalt-Ada && cd Basalt-Ada
+git clone https://github.com/Fenix-Okami/Basalt-ERIS && cd Basalt-ERIS
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES=89 -DBASALT_MODELS=all
 cmake --build build                     # bin/basalt, bin/basalt-bench, bin/basalt-vision
 ```
@@ -74,7 +71,7 @@ On Windows, run `.\bin\basalt.exe doctor` from PowerShell.
 If you serve from a config file, run `bin/basalt doctor --config basalt_config.json` with the same file.
 This checks the configured host, port and model paths. A bare `doctor` checks the default port 8080.
 
-This example uses one Ada Lovelace card. From the Basalt-Ada folder, download the [Qwen4 NVFP4 pack](docs/models/qwen4-35b-a3b.md):
+This example uses one Ada Lovelace card. From the Basalt-ERIS folder, download the [Qwen4 NVFP4 pack](docs/models/qwen4-35b-a3b.md):
 
 ```sh
 uv tool run --from huggingface-hub hf download jesdga/Qwen4-35B-A3B-Basalt Qwen4-35B-A3B-NVFP4.basalt --local-dir models

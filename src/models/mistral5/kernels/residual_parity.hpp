@@ -102,7 +102,7 @@ inline void test_residual(void (*expect)(bool, const char*)) {
         expect(host(sa, sb.size()) == host(sc, sb.size()) && host(oa, (size_t) RB * WB) == host(ob, (size_t) RB * WB) &&
                    host(oa2, (size_t) RB * WB) == host(ob2, (size_t) RB * WB) && host(qa, qn) == host(qb2, qn),
                "stream_step: a chunk's rows (a block a row) are bitwise the cluster kernel's");
-        namespace mx = basalt::prefill::mxfp8;
+        namespace mx = basalt::prefill::mxi8;
         const size_t mb = mx::act_bytes(RB, WB);
         expect(mb <= qn, "room for MXFP8 planes");
         mx::quantize_tokens(oa, RB, WB, WB, qa, nullptr);

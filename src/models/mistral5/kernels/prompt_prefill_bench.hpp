@@ -23,7 +23,7 @@
 
 namespace basalt::models::mistral5::prefill_bench_detail {
 namespace bk = basalt::kernels;
-namespace mx = basalt::prefill::mxfp8;
+namespace mx = basalt::prefill::mxi8;
 
 constexpr int kNE = 512, kK = 10, kH = 768, kF = 4096;
 constexpr int kTypeMxfp4 = 39;

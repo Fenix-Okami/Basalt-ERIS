@@ -306,7 +306,7 @@ void test_gdp() {
     cudaStreamSynchronize(qs);
     cudaStreamDestroy(qs);
     expect(host(d_gq, gq) == host(d_gqr, gq), "gdp_gate_norm: q8_1 codes are native_quantize_q8_1's bits");
-    namespace mx = basalt::prefill::mxfp8;
+    namespace mx = basalt::prefill::mxi8;
     const int width = H * kGdpV;
     const size_t nb = mx::act_bytes(R, width);
     gdp_gate_norm(d_out, d_g, ld, d_gw, 1e-5f, R, s, nullptr, d_gq, GdpCodes::MXFP8, nullptr);

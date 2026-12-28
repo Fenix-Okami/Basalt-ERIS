@@ -1,5 +1,5 @@
 // src/models/mistral5/kernels/prefill_tp2_ops.hpp - prefill-only TP=2 stream kernels (fused MXFP8 activation plane
-// output matching basalt::prefill::mxfp8::quantize_tokens bit-for-bit, and sequence-parallel residual updates).
+// output matching basalt::prefill::mxi8::quantize_tokens bit-for-bit, and sequence-parallel residual updates).
 #pragma once
 
 #include "basalt/models/mistral5/kernels.hpp"
@@ -9,7 +9,7 @@
 namespace basalt::models::mistral5 {
 
 /// StreamRead extended with optional MXFP8 activation plane output (`[rows][width]` E4M3 codes, then UE8M0 scales at
-/// `((rows * width + 15) & ~15)` matching basalt::prefill::mxfp8::quantize_tokens bit-for-bit).
+/// `((rows * width + 15) & ~15)` matching basalt::prefill::mxi8::quantize_tokens bit-for-bit).
 struct PfStreamRead : StreamRead {
     void* out_mxfp8 = nullptr;
 };

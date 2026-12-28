@@ -5,6 +5,43 @@ BF16: its routed experts are MXFP4, the format they were trained in, and no BF16
 the release's own bits. The method is the [quality suite](quality-suite.md); the pack and its converter are in
 [model file](../model-file/mistral5.md), the model in its [guide](../models/mistral5.md).
 
+## INT8 prompt products on Ada
+
+The Mistral 5 prompt path uses signed INT8 activation blocks on the tensor cores for dense and routed products. Dense prompt tiles adapt to the number of rows. The pack keeps its native MXFP4 experts. The KV cache, decode activations and draft window are independent of this change. The existing FP8 product library remains available to other model adapters, with a separate namespace for the INT8 types.
+
+### Paired quality on ERIS
+
+Both engines used the same Preview MXFP4 pack and [assistant reference](https://huggingface.co/datasets/jesdga/basalt-quality-v2/tree/0213ca223ffee2d55c5059f597eb51868a8d8585/mistral5-nano-preview). The reference uses BF16 activations and KV with the released MXFP4 experts. Its SHA-256 is `d4d448ec63c1a6eb5415fc2d46d8449e8f35dcda899d12b7015999d71a532f76`. The control is [Basalt-Ada 771dd3b](https://github.com/KurrynDev13/Basalt-Ada/tree/771dd3bb196f2907790a8d5c889ffe604f25bed9). The isolated candidate applies the [INT8 products](https://github.com/antoinewakim/Basalt-4090/commit/6d207207b865f5631e3c8810dbb60fee1cc4eb10), [sign correction](https://github.com/antoinewakim/Basalt-4090/commit/c2c2197223eca9294035550e549910ab46693598) and [dense tiles](https://github.com/antoinewakim/Basalt-4090/commit/16668b451f386676b17854e8de1135d4d50ac835). Measurements used one RTX 4090 at a 450 W limit.
+
+Each ± is one bootstrap standard error over 2,000 resamples of whole conversations. Lower KLD and a perplexity ratio closer to one indicate closer agreement with the reference. The changes in the last row use the same conversations on both sides.
+
+| All 417 conversations | Mean KLD | Top-1 agreement | PPL ratio |
+|---|---:|---:|---:|
+| Control | 0.006008 ± 0.000160 | 97.2905 ± 0.0594% | 1.005246 ± 0.000189 |
+| INT8 and dense tiles | 0.005902 ± 0.000156 | 97.3360 ± 0.0604% | 1.005155 ± 0.000204 |
+| Paired change | −0.000106 ± 0.000036 | +0.0454 ± 0.0185 pp | −0.000091 ± 0.000111 |
+
+The scorer verified that all 491,059 teacher-forced positions used the correct reference token IDs. No prompt tokens were reused. Each engine logged 27 opening prompts long enough to use chunked prefill. For the other 390 conversations, the KLD change was −0.000013 ± 0.000024. Adaptive expert placement and accumulation order can move scores slightly even on the unchanged path.
+
+| Subset | Assistant positions | Control KLD → INT8 | Control top-1 → INT8 | Paired KLD change | Paired top-1 change |
+|---|---:|---:|---:|---:|---:|
+| 27 chunked prompts | 44,355 | 0.006001 → 0.004957 | 97.554% → 97.827% | −0.001044 ± 0.000235 | +0.273 ± 0.076 pp |
+| Seven longest prompts | 12,530 | 0.009880 → 0.007329 | 96.488% → 97.143% | −0.002551 ± 0.000199 | +0.654 ± 0.087 pp |
+
+The official reference's longest conversation has 33,451 tokens. The [256K measurements](../eris.md) test long-context recall and performance separately. Top-256 scoring approximates the tail. Of 62,077,952 stored reference IDs, 2,734,434 control and 2,714,662 candidate IDs were outside the respective logged sets. The suite uses the last logged probability to bound missing IDs. These are distribution comparisons, and the perplexity change on the full suite was within one paired error bar.
+
+After separating the Mistral implementation from other models and adding the checkpoint and Windows memory changes, the all-model executable was scored again on all 27 chunked prompts. Mean KLD was 0.005011, top-1 agreement was 97.761% and the PPL ratio was 1.004534. Against the same control, the paired changes were −0.000991 ± 0.000227 KLD and +0.207 ± 0.097 percentage points of top-1 agreement.
+
+### Reproducing the comparison
+
+Use the protocol from [basalt_score.py](../../tools/quality_suite/basalt_score.py) and start each engine with the following options, using a new output file per build.
+
+```sh
+basalt --serve --model Mistral-5-Nano-Preview-MXFP4.basalt --gpu 0 --kv fp8 --spec 0 --max-context 34000 --prompt-cache 0 --diag-tier-vram 150 --ppl-out rows.txt
+```
+
+Process conversations by descending first scored source position, breaking ties by conversation number. Send `GEN 1 score=<first_position> score_top=256 ppl_t=16 <comma-separated token IDs>` for each. Split the appended bytes at each DONE into `conv_NNNN.txt` files. Keep both engines on the same 4,200 starting slots and 15 CPU workers. Use [score.py](../../tools/quality_suite/score.py) with the INT8 files as A, control files as B, assistant roles and source positions. The paired perplexity error uses the difference in ratios from the same resampled conversations.
+
 ## Where each stage rounds
 
 | Part | Format |
@@ -18,7 +55,7 @@ the release's own bits. The method is the [quality suite](quality-suite.md); the
 | DeltaProduct state | F32 |
 | Attention cache | one FP8 (E4M3) row of 528 bytes and one indexer row of 132 bytes a position (the release's own FP8 rows); `--kv int8` stores the attention rows as int8 with the same scales |
 
-Nothing is rounded twice: every MXFP8 tensor comes from the BF16 checkpoint in one step, and a pack holds one copy of each tensor.
+Conversion rounds each MXFP8 tensor from the BF16 checkpoint once. The Ada prompt products quantize their operands at execution time.
 
 - **Decode:** the MXFP8 projections and the routed experts on the card read 8-bit activations (q8_1: int8 codes with one
   scale per 32 values), quantized from the FP32 rows once a product. CPU experts use 8-bit inputs for the up projection.
@@ -36,12 +73,10 @@ Nothing is rounded twice: every MXFP8 tensor comes from the BF16 checkpoint in o
   which hold every token a `min_p` of 0.001 keeps, are scored exactly with a margin of 12: on
   synthetic rows the copy put one 9.3 further below the best than it is, its own error and the best row's together. Five seeded requests of 600
   tokens gave the whole head's tokens.
-- **Prompt:** the MXFP8 projections are W8A8 products on the FP8 block-scaled tensor cores (activations rounded to E4M3 per 32
-  values); the experts run grouped by expert against their MXFP4 bytes in place, with the same MXFP8 activations, except for the few pairs
-  of a short read that the CPU computes ([Routed reads](#routed-reads)). Below compute
-  capability 10.0 each 32 inputs of an expert's product sum in FP16, the weights halved so that no sum can overflow, and those
-  sums add up in FP32: within 2.3e-4 of the summed magnitudes of a double reference. A read of 32 rows or
-  fewer runs as decode windows. A prompt chunk's DeltaProduct scan sums a row's dot products of the state in a different order from a window's scan (all of
+- **Prompt processing on Ada** uses INT8 products with a power-of-two scale per block of 32 activations. Dense
+  projections form integer operands from the packed MXFP8 weights. Grouped routed products expand native MXFP4
+  codes in registers. The CPU can handle a few routed pairs on short reads ([Routed reads](#routed-reads)).
+  When experts span GPU and RAM, prompts through 320 rows use the decode windows. A prompt chunk's DeltaProduct scan sums a row's dot products of the state in a different order from a window's scan (all of
   a row's dots together, the steps' coupling from the rows' inner products), so a prompt's states and a window's differ in the last
   FP32 bits; both are within 1e-6 of an FP64 reference.
 - **System prompt's checkpoint:** On one card, a text prompt with more than 128 tokens to read up to the system prompt's end is not

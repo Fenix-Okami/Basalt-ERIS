@@ -400,6 +400,11 @@ model::Result Mistral5Model::plan(const model::LoadRequest& req, core::LoadPlan&
     // (idea from #3131 by Amekn)
     if (pack_.geo.mtp_layers == 0 || req.spec < 2) pack_.experts.resize((size_t) pack_.geo.n_moe);
     cudaGetDevice(&device_);
+    if (req.gpus.cards.size() <= 1) {   // before the weights: other programs' share of the card
+        core::measure_paged_room();
+        if (const uint64_t room = core::device_paged_room())
+            basalt::log::info("basalt mistral5", "the card has %.2f GiB for this program beside the others", (double) room / 1073741824.0);
+    }
     kv_ = req.kv == "int8" ? KvFmt::Int8 : KvFmt::Fp8;
     const Geometry& g = pack_.geo;
     local_geo_ = g;
@@ -658,7 +663,7 @@ bool Mistral5Model::open_tier(const model::LoadRequest& req, const Sizing& sizin
 
 bool Mistral5Model::pack_paired_downs(int rank, std::string& err) {
     if (slots_ > 1) return true;   // batch windows can exceed 32 rows; keep paired layout for solo windows
-    namespace mx = basalt::prefill::mxfp8;
+    namespace mx = basalt::prefill::mxi8;
     auto fits = [](const Mx8& m) {
         if (!m.w || m.rows != 3072 || (m.K != 2048 && m.K != 4096 && m.K != 6144 && m.K != 12288)) return false;
         return mx::dense_paired_shape_fits(m.K, m.rows, m.w);

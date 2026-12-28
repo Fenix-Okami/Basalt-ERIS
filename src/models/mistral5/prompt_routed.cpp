@@ -16,7 +16,7 @@
 namespace basalt::models::mistral5 {
 
 namespace bk = basalt::kernels;
-namespace mx = basalt::prefill::mxfp8;
+namespace mx = basalt::prefill::mxi8;
 
 // Whether a read of `rows` rows in all, whose buffers are open, is routed-only: one card, MXFP4 experts, one chunk a pass.
 bool PromptPath::routed_read(int rows) const {

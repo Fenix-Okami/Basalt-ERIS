@@ -176,7 +176,7 @@ private:
     void gemm_xb(const uint16_t* w, int64_t n_out, int64_t K, const uint16_t* x, int rows, float* y, int64_t ld_y,
                  bool accumulate, cudaStream_t st);
     void plan_rows(int rows, cudaStream_t st);
-    prefill::mxfp8::Product one(const Mx8& m, const void* act, int rows) const;
+    prefill::mxi8::Product one(const Mx8& m, const void* act, int rows) const;
     void issue(int u, int rows);   // units_[u]'s copies into its ring
     size_t staging_bytes() const { return (size_t) stage_rings_ * (size_t) stage_n_ * m_.stage_slot() + 4096; }
     void iq_experts(int l, const float* lat, const int32_t* ids, int rows, float* out, cudaStream_t st);

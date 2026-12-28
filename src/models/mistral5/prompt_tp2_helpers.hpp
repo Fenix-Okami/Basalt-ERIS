@@ -26,7 +26,7 @@
 namespace basalt::models::mistral5::tp_pf {
 
 namespace bk = basalt::kernels;
-namespace mx = basalt::prefill::mxfp8;
+namespace mx = basalt::prefill::mxi8;
 
 constexpr uint64_t kBlasWorkspace = 32ull << 20;
 constexpr int kTypeMxfp4 = 39;

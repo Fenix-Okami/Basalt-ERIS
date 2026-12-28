@@ -29,7 +29,7 @@
 
 namespace basalt::models::mistral5 {
 namespace bk = basalt::kernels;
-namespace mx = basalt::prefill::mxfp8;
+namespace mx = basalt::prefill::mxi8;
 
 namespace {
 

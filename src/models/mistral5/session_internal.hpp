@@ -230,6 +230,9 @@ public:
     bool prompt_fold_headless() const override { return true; }
     bool document_checkpoints() const override { return !m_.tp2() && m_.slots() == 1; }
     bool checkpoints_inside() const override { return !m_.tp2(); }
+    /// A cut costs a part of a pass (a second at most), so far apart: a chat of hundreds of thousands of tokens that changes in
+    /// its middle, read once from its start (after a restart), is not read whole again.
+    int64_t prompt_checkpoint_rows() const override { return m_.tp2() ? 0 : 131072; }
     bool copy_drafts() const override { return true; }
     std::pair<int, int> routed_experts() const override { return {g_.n_expert, g_.n_used}; }
     // the rounds shaped by what they measured: a draft row runs where the round's cost model says it pays (the drafter's
@@ -243,6 +246,7 @@ public:
     model::Result kv_back(int64_t positions) override;
     uint64_t kv_room_wanted(int64_t positions) override;
     uint64_t prompt_room_wanted(int64_t tokens) override;
+    bool yield_card(std::string& err);   ///< the tier's slots for what other programs took of the card since it was sized
     void kv_trim(int64_t positions) override;
     void kv_room_take() override;
     std::string kv_pool_line() const override;

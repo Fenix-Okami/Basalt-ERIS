@@ -18,7 +18,11 @@
 #include <random>
 #include <vector>
 
+#if defined(BASALT_MX_I8)
+namespace mx = basalt::prefill::mxi8;
+#else
 namespace mx = basalt::prefill::mxfp8;
+#endif
 
 namespace {
 void ck(cudaError_t e, const char* what) {
@@ -33,9 +37,19 @@ double e4m3_d(uint8_t b) {
     double v = e == 0 ? std::ldexp((double) m, -9) : std::ldexp(1.0 + (double) m * 0.125, e - 7);
     return (b & 0x80) ? -v : v;
 }
-// The MXFP4 product's error is taken against the sum it should have. Below sm_100 each 32 inputs sum in FP16, whose error
-// follows the size of the terms, so there it is taken against the sum of their magnitudes.
-#if BASALT_CUDA_CC >= 100
+// Match the activation codebook and the weight representation of the selected product.
+#if !defined(BASALT_MX_I8) || BASALT_CUDA_CC >= 100
+double act_d(uint8_t b) { return e4m3_d(b); }
+double w8_d(uint8_t b) { return e4m3_d(b); }
+constexpr float kCodeMax = 448.0f;
+uint8_t code_of(float v) { return (uint8_t) __nv_cvt_float_to_fp8(v, __NV_SATFINITE, __NV_E4M3); }
+#else
+double act_d(uint8_t b) { return (double) (int8_t) b; }
+double w8_d(uint8_t b) { return std::nearbyint(e4m3_d(b) * 0.283447265625) / 0.283447265625; }
+constexpr float kCodeMax = 127.0f;
+uint8_t code_of(float v) { return (uint8_t) (int8_t) std::nearbyint(v); }
+#endif
+#if defined(BASALT_MX_I8) || BASALT_CUDA_CC >= 100
 constexpr double kW4Tol = 2e-5;
 double w4_rel(double err, double sum, double) { return err / std::max(1.0, std::abs(sum)); }
 #else
@@ -157,7 +171,7 @@ int mxfp4_section(int C) {
                     double part = 0.0, amag = 0.0;
                     for (int k = 0; k < 32; ++k) {
                         const unsigned c = k < 16 ? wb[b].qs[k] & 15 : wb[b].qs[k - 16] >> 4;
-                        const double t = e4m3_d(ha[(size_t) hids[i] * C + b * 32 + k]) * e2m1_d(c);
+                        const double t = act_d(ha[(size_t) hids[i] * C + b * 32 + k]) * e2m1_d(c);
                         part += t;
                         amag += std::abs(t);
                     }
@@ -222,7 +236,7 @@ int mxfp4_section(int C) {
             float inv = 0.0f;
             if (amax > 0.0f) {
                 uint32_t bits;
-                const float ratio = amax * (1.0f / 448.0f);
+                const float ratio = amax * (1.0f / kCodeMax);
                 std::memcpy(&bits, &ratio, 4);
                 int e = (int) ((bits >> 23) & 0xFFu) - 127 + ((bits & 0x7FFFFFu) != 0u ? 1 : 0);
                 e = std::max(-127, std::min(127, e));
@@ -235,7 +249,7 @@ int mxfp4_section(int C) {
                 continue;
             }
             for (int k = 0; k < 32; ++k) {
-                const uint8_t want = (uint8_t) __nv_cvt_float_to_fp8(v[k] * inv, __NV_SATFINITE, __NV_E4M3);
+                const uint8_t want = code_of(v[k] * inv);
                 const uint8_t got = hh[(size_t) i * R + b * 32 + k];
                 if (got != want) (std::abs((int) got - (int) want) == 1 ? code_off : code_far)++;
             }
@@ -271,7 +285,7 @@ int mxfp4_section(int C) {
                     double part = 0.0, amag = 0.0;
                     for (int k = 0; k < 32; ++k) {
                         const unsigned c = k < 16 ? wb[b].qs[k] & 15 : wb[b].qs[k - 16] >> 4;
-                        const double t = e4m3_d(han[(size_t) i * C + b * 32 + k]) * e2m1_d(c);
+                        const double t = act_d(han[(size_t) i * C + b * 32 + k]) * e2m1_d(c);
                         part += t;
                         amag += std::abs(t);
                     }
@@ -288,12 +302,12 @@ int mxfp4_section(int C) {
     return worst < kW4Tol && worst_n < kW4Tol && same && relu2_ok ? 0 : 1;
 }
 
-// The largest sums there are: every activation 448, every weight 6 or -6, and rows whose halves cancel. All of them are
-// exact, also where 32 inputs sum in FP16 (with the weights halved; unhalved they would pass its largest value).
+// The largest sums there are: every activation the largest code (448, or 127 as int8), every weight 6 or -6, and rows whose halves
+// cancel. All of them are exact.
 bool full_scale() {
     constexpr int R = 128, C = 256, rows = 49;   // a full tile and one row of the next
     std::vector<uint8_t> w((size_t) R * (C / 32) * sizeof(block_mxfp4)), a(mx::act_bytes(rows, C), 127);   // scales 2^0
-    std::fill_n(a.begin(), rows * C, (uint8_t) 0x7E);
+    std::fill_n(a.begin(), rows * C, (uint8_t) (kCodeMax == 448.0f ? 0x7E : 0x7F));
     auto* b = reinterpret_cast<block_mxfp4*>(w.data());
     for (int i = 0; i < R * (C / 32); ++i) {
         const int kind = i / (C / 32) % 3;   // the row's: +, -, half of each
@@ -320,7 +334,7 @@ bool full_scale() {
     int bad = 0;
     for (int i = 0; i < rows * R; ++i) {
         const int kind = i % R % 3;
-        bad += y[i] != (kind == 0 ? 1.0f : kind == 1 ? -1.0f : 0.0f) * 448.0f * 6.0f * C;
+        bad += y[i] != (kind == 0 ? 1.0f : kind == 1 ? -1.0f : 0.0f) * kCodeMax * 6.0f * C;
     }
     std::printf("moe_mxfp8 MXFP4 largest codes: %d of %d sums differ from the exact ones\n", bad, rows * R);
     return bad == 0;
@@ -404,7 +418,7 @@ bool resident_down() {
                 double part = 0.0, amag = 0.0;
                 for (int k = 0; k < 32; ++k) {
                     const unsigned code = k < 16 ? block.qs[k] & 15 : block.qs[k - 16] >> 4;
-                    const double t = e4m3_d(a[i * C + b * 32 + k]) * e2m1_d(code);
+                    const double t = act_d(a[i * C + b * 32 + k]) * e2m1_d(code);
                     part += t;
                     amag += std::abs(t);
                 }
@@ -753,7 +767,7 @@ int main(int argc, char** argv) {
                 double d_w = ue8m0_d(wb[b].d[sb]);
                 double part = 0.0, part_mag = 0.0;
                 for (int k = 0; k < 32; ++k) {
-                    const double t = e4m3_d(ac[b * 128 + sb * 32 + k]) * e4m3_d(wb[b].qs[sb * 32 + k]);
+                    const double t = act_d(ac[b * 128 + sb * 32 + k]) * w8_d(wb[b].qs[sb * 32 + k]);
                     part += t;
                     part_mag += std::fabs(t);
                 }
@@ -817,7 +831,11 @@ int main(int argc, char** argv) {
         return 1;
     }
 #else
+#if defined(BASALT_MX_I8)
+    std::printf("moe_mxfp8 parity (int8 products): max_h_mag=%.3e, max_down_mag=%.3e, non_finite=%d\n",
+#else
     std::printf("moe_mxfp8 parity (sm_89 FP22): max_h_mag=%.3e, max_down_mag=%.3e, non_finite=%d\n",
+#endif
                 max_h_mag, max_d_mag, non_finite);
     if (non_finite > 0 || !std::isfinite(max_h_mag) || !std::isfinite(max_d_mag) || max_h_mag > 2e-3 || max_d_mag > 2e-3) {
         std::printf("FAIL parity!\n");
@@ -904,7 +922,7 @@ int main(int argc, char** argv) {
     }
 #if BASALT_CUDA_CC < 100
     std::printf("moe_mxfp8 outputs hash: %016llx\n", (unsigned long long) g_hash);
-#if BASALT_CUDA_CC == 89 && CUDART_VERSION == 13040   // another architecture or compiler may round differently
+#if BASALT_CUDA_CC == 89 && CUDART_VERSION == 13040 && !defined(BASALT_MX_I8)   // another architecture or compiler may round differently
     constexpr uint64_t kFrozen = 0x368f1159f323cecbull;   // the FP16 sums
     if (g_hash != kFrozen) {
         std::printf("FAIL outputs moved from the frozen bits %016llx\n", (unsigned long long) kFrozen);

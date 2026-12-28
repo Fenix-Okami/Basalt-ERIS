@@ -8,7 +8,7 @@
 //   - sampled rows vs FP64 CPU reference on the quantized MXFP8 planes;
 //   - fused dense_relu2_mxfp8 and 3D+2D TMA dense_paired parity against moe_mxfp8::run (and unpaired dense when K%512==0);
 //   - compact microbench timing comparison printed directly (full sweep with --bench).
-// Exit 77 without a GPU, and below sm_100, where dense_fits refuses every shape.
+// Exit 77 without a GPU, and for unsupported layouts, where dense_fits refuses every shape.
 #include "basalt/prefill/moe_mxfp8.hpp"
 #include "basalt/prefill/mx8_dense.hpp"
 
@@ -26,7 +26,11 @@
 #include <string>
 #include <vector>
 
+#if defined(BASALT_MX_I8)
+namespace mx = basalt::prefill::mxi8;
+#else
 namespace mx = basalt::prefill::mxfp8;
+#endif
 
 namespace {
 inline size_t scale_off(int64_t rows, int64_t cols) { return ((size_t) rows * (size_t) cols + 15) & ~(size_t) 15; }
@@ -165,6 +169,13 @@ void compare(const Shape& s, const std::vector<void*>& ya, bool a_f32, const std
 double e4m3(uint8_t c) {
     return (double) __half2float(__half(__nv_cvt_fp8_to_halfraw((__nv_fp8_storage_t) c, __NV_E4M3)));
 }
+#if defined(BASALT_MX_I8) && BASALT_CUDA_CC < 100
+double act_value(uint8_t c) { return (double) (int8_t) c; }
+double weight_value(uint8_t c) { return std::nearbyint(e4m3(c) * 0.283447265625) / 0.283447265625; }
+#else
+double act_value(uint8_t c) { return e4m3(c); }
+double weight_value(uint8_t c) { return e4m3(c); }
+#endif
 double ue8m0(uint8_t e) { return e == 0xFF ? 0.0 : std::ldexp(1.0, (int) e - 127); }
 
 bool reference_fp64(const Shape& s, const std::vector<std::vector<uint8_t>>& hw, const Bufs& b, int64_t T) {
@@ -178,7 +189,7 @@ bool reference_fp64(const Shape& s, const std::vector<std::vector<uint8_t>>& hw,
     for (size_t i = 0; i < toks.size(); ++i)
         for (int64_t k = 0; k < K; ++k) {
             const int64_t t = toks[i];
-            xq[i * K + k] = e4m3(act[(size_t) t * K + k]) * ue8m0(act[soff + (size_t) t * (K / 32) + k / 32]);
+            xq[i * K + k] = act_value(act[(size_t) t * K + k]) * ue8m0(act[soff + (size_t) t * (K / 32) + k / 32]);
         }
     double max_abs = 0.0, max_ref = 0.0;
     std::vector<double> w(K);
@@ -190,7 +201,7 @@ bool reference_fp64(const Shape& s, const std::vector<std::vector<uint8_t>>& hw,
             const uint8_t* row = hw[o].data() + (size_t) r * (K / 128) * 132;
             for (int64_t k = 0; k < K; ++k) {
                 const uint8_t* blk = row + (k / 128) * 132;
-                w[k] = e4m3(blk[4 + k % 128]) * ue8m0(blk[(k % 128) / 32]);
+                w[k] = weight_value(blk[4 + k % 128]) * ue8m0(blk[(k % 128) / 32]);
             }
             for (size_t i = 0; i < toks.size(); ++i) {
                 double rq = 0.0;
@@ -765,6 +776,20 @@ int run_paired_tests(bool bench_full) {
 }  // namespace
 
 int main(int argc, char** argv) {
+#if defined(BASALT_MX_I8)
+#if BASALT_CUDA_CC < 100
+    {
+        mx::DenseOut o;
+        o.w = reinterpret_cast<decltype(o.w)>((uintptr_t) 4096);
+        o.dst = reinterpret_cast<decltype(o.dst)>((uintptr_t) 4096);
+        o.rows = o.ld_dst = 3072;
+        if (mx::dense_paired_shape_fits(3072, 3072, o.w) || mx::dense_paired_fits(3072, o)) {
+            std::printf("FAIL: the paired layout is accepted below sm_100\n");
+            return 1;
+        }
+    }
+#endif
+#else
 #if BASALT_CUDA_CC < 100
     mx::DenseOut o;   // a shape that fits from sm_100 on: the callers fall back when it is refused
     o.w = reinterpret_cast<decltype(o.w)>((uintptr_t) 4096);
@@ -778,13 +803,15 @@ int main(int argc, char** argv) {
     std::printf("SKIP: mx8_dense_test requires sm_100+; every shape is refused below it\n");
     return 77;
 #endif
+#endif
     int ndev = 0;
     if (cudaGetDeviceCount(&ndev) != cudaSuccess || ndev == 0) {
         std::printf("mx8_dense_test: no CUDA device, skipped\n");
         return 77;
     }
     const bool bench_full = argc > 1 && std::string(argv[1]) == "--bench";
-    const int fails = run(bench_full) + run_relu2_tests(bench_full) + run_paired_tests(bench_full);
+    int fails = run(bench_full) + run_relu2_tests(bench_full);
+    if (BASALT_CUDA_CC >= 100) fails += run_paired_tests(bench_full);
     if (!bench_full) std::printf("mx8_dense_test: %s\n", fails == 0 ? "all bitwise equal" : "FAILED");
     return fails == 0 ? 0 : 1;
 }

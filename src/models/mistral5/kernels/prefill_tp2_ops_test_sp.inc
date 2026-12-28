@@ -94,8 +94,8 @@ void test_stream_step_sp_pf() {
         for (uint8_t& c : h_codes) c = (uint8_t) (int8_t) (int) std::lround(rng.uni(-127.4f, 127.4f));
         for (uint16_t& sc : h_scales) sc = bf16_rn(rng.uni(0.5f, 2.0f) / 127.0f);
         DBuf<float> d_st(0, n * m5::kStreams), d_u(0, n), d_u2(0, n), d_o0(0, n), d_o1(0, n);
-        DBuf<uint8_t> d_codes(0, n), d_mx(0, basalt::prefill::mxfp8::act_bytes(rows, W)),
-            d_mx_ref(0, basalt::prefill::mxfp8::act_bytes(rows, W));
+        DBuf<uint8_t> d_codes(0, n), d_mx(0, basalt::prefill::mxi8::act_bytes(rows, W)),
+            d_mx_ref(0, basalt::prefill::mxi8::act_bytes(rows, W));
         DBuf<uint16_t> d_scales(0, n / 32), d_b0(0, n);
         d_u.up(h_u), d_u2.up(h_u2), d_codes.up(h_codes), d_scales.up(h_scales);
         for (int mode = 0; mode < 2; ++mode) {   // 0: update + 2 reads, 1: read only
@@ -109,7 +109,7 @@ void test_stream_step_sp_pf() {
             else
                 m5::stream_step_sp_pf(d_st.p, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, kMaxForget, rd, 2,
                                       kEps, rows, W, st);
-            basalt::prefill::mxfp8::quantize_tokens(d_o0.p, rows, W, W, d_mx_ref.p, st);
+            basalt::prefill::mxi8::quantize_tokens(d_o0.p, rows, W, W, d_mx_ref.p, st);
             CK(cudaStreamSynchronize(st));
             const auto g_st = d_st.down(), g_o0 = d_o0.down(), g_o1 = d_o1.down();
             const auto g_b0 = d_b0.down();
@@ -148,7 +148,7 @@ void test_stream_step_sp_pf() {
 
 void test_sp_exchange() {
     using namespace sp_test;
-    namespace mx = basalt::prefill::mxfp8;
+    namespace mx = basalt::prefill::mxi8;
     int ndev = 0, can01 = 0, can10 = 0;
     if (cudaGetDeviceCount(&ndev) != cudaSuccess || ndev < 2) {
         std::printf("SKIP test_sp_exchange: fewer than 2 CUDA devices\n");
@@ -313,7 +313,7 @@ void test_sp_exchange() {
 
 void test_sp_lat_planes() {
     using namespace sp_test;
-    namespace mx = basalt::prefill::mxfp8;
+    namespace mx = basalt::prefill::mxi8;
     constexpr int LT = 1024, NR = 1500;
     const int r0s[] = {0, 256, 700, NR};
     Rng rng{0x5a5a5a5a12345678ull};
@@ -346,7 +346,7 @@ void test_sp_lat_planes() {
 
 void test_sp_multipass() {
     using namespace sp_test;
-    namespace mx = basalt::prefill::mxfp8;
+    namespace mx = basalt::prefill::mxi8;
     test_sp_lat_planes();   // Test 10 (main lives in prefill_tp2_ops_test.cpp)
     int ndev = 0, can01 = 0, can10 = 0;
     if (cudaGetDeviceCount(&ndev) != cudaSuccess || ndev < 2) {
@@ -557,7 +557,7 @@ void test_idx_prepare_pack_unpack() {
 
 void test_sp_deferred_for(int R) {
     using namespace sp_test;
-    namespace mx = basalt::prefill::mxfp8;
+    namespace mx = basalt::prefill::mxi8;
     constexpr int W = 3072;
     constexpr float kEps = 1e-5f, kMaxForget = 0.25f;
     bk::TpSync sync[2];

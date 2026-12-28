@@ -232,11 +232,11 @@ __global__ void __launch_bounds__(kSplit * kThreads) step_rows_kernel(const Step
             const float y = o[j][k] * inv[j] * rd.norm[i];
             const size_t col = (size_t) r * W + i;
             if constexpr (MX) {
-                prefill::mxfp8::put_block(y, rd.out_mx, col, gridDim.x, W);
+                prefill::mxi8::put_block(y, rd.out_mx, col, gridDim.x, W);
             } else if (rd.out_bf16) {
                 // Each projection rounds the normed value directly, before it leaves the register.
                 rd.out_bf16[col] = bk::bf16_from_f32(y);
-                prefill::mxfp8::put_block(y, rd.out_mx, col, gridDim.x, W);
+                prefill::mxi8::put_block(y, rd.out_mx, col, gridDim.x, W);
             } else {
                 rd.out[col] = y;
                 if (rd.out_q) q8_1_put(y, static_cast<Q81*>(rd.out_q) + (size_t) r * (W / 32), i);

@@ -525,13 +525,13 @@ void test_gdp_gate_norm_mxfp8() {
             std::vector<float> h_x((size_t) rows * cols), h_g((size_t) rows * ld);
             for (float& v : h_x) v = rng.uni(-3.0f, 3.0f);
             for (float& v : h_g) v = rng.uni(-4.0f, 4.0f);
-            const size_t act_b = basalt::prefill::mxfp8::act_bytes(rows, cols);
+            const size_t act_b = basalt::prefill::mxi8::act_bytes(rows, cols);
             DBuf<float> d_x(0, h_x.size()), d_g(0, h_g.size()), d_y(0, (size_t) rows * cols);
             DBuf<uint8_t> d_act_r(0, act_b), d_act_f(0, act_b);
             d_x.up(h_x);
             d_g.up(h_g);
             m5::gdp_gate_norm(d_x.p, d_g.p, ld, d_w.p, 1e-5f, rows, s, d_y.p, d_act_r.p, m5::GdpCodes::MXFP8, st);
-            basalt::prefill::mxfp8::quantize_tokens(d_y.p, rows, cols, cols, d_act_r.p, st);
+            basalt::prefill::mxi8::quantize_tokens(d_y.p, rows, cols, cols, d_act_r.p, st);
             m5::gdp_gate_norm_mxfp8(d_x.p, d_g.p, ld, d_w.p, 1e-5f, rows, s, d_act_f.p, st);
             CK(cudaStreamSynchronize(st));
             const auto ar = d_act_r.down(), af = d_act_f.down();
@@ -547,7 +547,7 @@ void test_gdp_gate_norm_mxfp8() {
         m5::GdpShape s{12, 3, 4};
         const int rows = 16384;
         const int64_t cols = (int64_t) s.heads * m5::kGdpV, ld = 9216;
-        const size_t act_b = basalt::prefill::mxfp8::act_bytes(rows, cols);
+        const size_t act_b = basalt::prefill::mxi8::act_bytes(rows, cols);
         DBuf<float> d_x(0, (size_t) rows * cols), d_g(0, (size_t) rows * ld), d_w(0, cols), d_y(0, (size_t) rows * cols);
         DBuf<uint8_t> d_act(0, act_b);
         auto bench = [&](auto fn, int iters) {
@@ -568,7 +568,7 @@ void test_gdp_gate_norm_mxfp8() {
         };
         const float ms_ref = bench([&] {
             m5::gdp_gate_norm(d_x.p, d_g.p, ld, d_w.p, 1e-5f, rows, s, d_y.p, d_act.p, m5::GdpCodes::MXFP8, st);
-            basalt::prefill::mxfp8::quantize_tokens(d_y.p, rows, cols, cols, d_act.p, st);
+            basalt::prefill::mxi8::quantize_tokens(d_y.p, rows, cols, cols, d_act.p, st);
         }, 30);
         const float ms_fus = bench([&] {
             m5::gdp_gate_norm_mxfp8(d_x.p, d_g.p, ld, d_w.p, 1e-5f, rows, s, d_act.p, st);
@@ -855,7 +855,7 @@ void test_pf_turbo_and_moe_sort() {
     // 6A: FP32 step_fp8_rows_v4 with out_mxfp8 vs stream_step_fp8_halves + quantize_tokens (0 byte diffs)
     for (int rows : {1, 17, 2048, 4096}) {
         const size_t st_n = (size_t) rows * m5::kStreams * W;
-        const size_t act_b = basalt::prefill::mxfp8::act_bytes(rows, W);
+        const size_t act_b = basalt::prefill::mxi8::act_bytes(rows, W);
         const size_t sc_off = mxfp8_scale_off(rows, W);
         std::vector<float> h_s(st_n);
         for (float& v : h_s) v = rng.uni(-1.0f, 1.0f);
@@ -868,7 +868,7 @@ void test_pf_turbo_and_moe_sort() {
         m5::StreamRead rd{d_log.p, d_norm.p, dy_ref.p, nullptr, nullptr, nullptr};
         m5::stream_step_fp8_halves(ds_ref.p, dlc.p, dls.p, dhc.p, dhs.p, d_w.p, d_ret.p, kMaxForget, &rd, 1, kEps,
                                    rows, W, st);
-        basalt::prefill::mxfp8::quantize_tokens(dy_ref.p, rows, W, W, d_ar.p, st);
+        basalt::prefill::mxi8::quantize_tokens(dy_ref.p, rows, W, W, d_ar.p, st);
         DBuf<float> dy_pf(0, (size_t) rows * W);
         m5::PfStreamRead prd{{d_log.p, d_norm.p, dy_pf.p, nullptr, nullptr, nullptr}, d_af.p};
         m5::stream_step_fp8_halves_pf(ds_fus.p, dlc.p, dls.p, dhc.p, dhs.p, d_w.p, d_ret.p, kMaxForget, &prd, 1, kEps,
@@ -901,7 +901,7 @@ void test_pf_turbo_and_moe_sort() {
     // 6B: Microbench FP32 step + quantize_tokens vs fused out_mxfp8
     for (int rows : {2048, 16384}) {
         const size_t st_n = (size_t) rows * m5::kStreams * W;
-        const size_t act_b = basalt::prefill::mxfp8::act_bytes(rows, W);
+        const size_t act_b = basalt::prefill::mxi8::act_bytes(rows, W);
         const int h = W / 2, hs_n = h / 32;
         DBuf<float> ds_f32(0, st_n), dy(0, (size_t) rows * W);
         DBuf<uint8_t> dlc(0, (size_t) rows * h), dls(0, (size_t) rows * hs_n * 2);
@@ -911,7 +911,7 @@ void test_pf_turbo_and_moe_sort() {
         const float ms_ref = bench([&] {
             m5::stream_step_fp8_halves(ds_f32.p, dlc.p, dls.p, dhc.p, dhs.p, d_w.p, d_ret.p, kMaxForget, &r_f32, 1,
                                        kEps, rows, W, st);
-            basalt::prefill::mxfp8::quantize_tokens(dy.p, rows, W, W, d_act.p, st);
+            basalt::prefill::mxi8::quantize_tokens(dy.p, rows, W, W, d_act.p, st);
         }, 20);
         const float ms_pf = bench([&] {
             m5::stream_step_fp8_halves_pf(ds_f32.p, dlc.p, dls.p, dhc.p, dhs.p, d_w.p, d_ret.p, kMaxForget,
