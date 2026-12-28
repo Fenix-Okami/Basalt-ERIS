@@ -111,3 +111,39 @@ The original launcher was also run with this command at 128K. It started with 5,
 The 128K fork run averaged 50.8 GB/s during CPU expert batches. The full 46.31 GiB RAM expert pool was already CUDA-pinned. The author's relay for systems where some layers cannot be pinned has little to do in that case. Conversation took a median 10.69 ms per window, with 83.34% of expert lookups hitting VRAM. The author reports about 7.94 ms for short windows, measured separately. The width mix is a potential confounder.
 
 The full fork alone did not reproduce the published decode rates on ERIS. The other system used a Ryzen 9 7950X, 64 GB and CUDA 13.5. Available VRAM, expert placement, memory bandwidth, compiler and background load were not matched across the two machines. No single hardware cause was isolated.
+
+### 3D V-Cache and expert traffic on short prompts
+
+The 9950X3D on ERIS has two eight-core chiplets. Windows groups logical CPUs 0–15 with 96 MiB of L3 and CPUs 16–31 with 32 MiB. [AMD places the extra cache below the cores](https://www.amd.com/en/products/processors/technologies/3d-v-cache.html). With eight cores active in both tests, placing them together on the larger cache helped. Reducing the pool to eight cores also gives up parallelism, so the comparison with the full pool matters more for daily use.
+
+These are exploratory results from instrumented builds of [the ERIS engine](https://github.com/Fenix-Okami/Basalt-ERIS/commit/bb481379a8ac46f3d7bad40a12efc2f049489c0b). They did not change the defaults. Each row changes one setting. Rates are output tokens divided by total decode seconds for the indicated prompts. The last column counts the expert weights selected for transfer into VRAM per output token. It excludes other traffic and cannot measure physical DDR reads.
+
+| Runs | Control → test | Conversation, tok/s | Prose, tok/s | Combined, tok/s | Promotion MiB/token |
+|---|---|---:|---:|---:|---:|
+| 03 | Eight cores split → eight on 96 MiB | 95.5 → 104.2 | 123.4 → 132.1 | 107.7 → 116.5 | Frozen |
+| 05 | Default → align CPU work to eight rows | 95.8 → 93.5 | 124.2 → 120.4 | 108.2 → 105.3 | Frozen |
+| 07 | Admission margin 2 → 3 | 143.7 → 139.7 | 157.9 → 154.3 | 150.5 → 146.6 | 14.33 → 10.68 |
+| 08+15 | Default → promote only retained rows | 148.5 → 148.9 | 170.5 → 167.9 | 158.5 → 157.8 | 14.63 → 13.72 |
+| 09+16 | Automatic → eight cores on 96 MiB | 155.9 → 152.3 | 173.7 → 172.9 | 164.2 → 162.0 | 14.35 → 13.64 |
+| 10 | Automatic → pin all physical cores | 145.6 → 147.9 | 164.3 → 161.1 | 154.4 → 154.2 | 14.51 → 13.44 |
+| 11 | One queue → a queue per chiplet | 137.1 → 133.9 | 151.4 → 160.2 | 143.8 → 145.9 | 15.29 → 13.55 |
+| 12 | Pinned physical cores → SMT on 96 MiB | 139.2 → 138.1 | 162.8 → 162.3 | 149.6 → 149.2 | 14.94 → 14.25 |
+| 13 | Admission margin 2 → 1 | 155.3 → 154.9 | 172.2 → 168.3 | 163.3 → 161.4 | 15.52 → 18.93 |
+| 14+17 | Automatic → SMT on 96 MiB | 151.3 → 159.0 | 172.7 → 175.7 | 161.3 → 166.9 | 14.59 → 14.15 |
+
+Placing 15 workers and their coordinator on the 16 logical CPUs of the V-Cache chiplet changed throughput by +5.3% in run 14 and +1.8% with the order reversed. The combined difference was +3.5%. CPU time per expert job fell from 60.7 to 55.6 µs. The transfer savings reversed sign between runs, so they do not explain the result on their own.
+
+The admission margin is how many more lookups an expert needs than the one it would replace in VRAM. Raising that margin from two to three meant copying 25.4% less expert data into VRAM, but CPU jobs per token rose by 12.0%.
+
+The [per-request measurements](eris-mistral5-short.tsv) used Mistral 5 Nano Preview MXFP4 on one RTX 4090 at 450 W. Each load ran conversation (39 tokens) then prose (22 tokens) four times, with a 1,200-token output cap per request. The 128K setting was capacity.
+
+The outer two repetitions used the control and the middle two used the test, with the assignments reversed on runs 15–17. Runs 03 and 05 held expert placement fixed to expose CPU work. All other listed runs allowed promotions. In run 11 both sides used the same worker groups. Run 04 overlapped a compiler job and was excluded. Run 10 repeated the pinning comparison with adaptive placement. The automatic pool used 15 workers plus the coordinator. Each promotion counter spans one decode start to the next or shutdown. This can include the following short prefill.
+
+```text
+basalt-bench --model Mistral-5-Nano-Preview-MXFP4.basalt -t conv,prose -r 4 --seed 1 --gpu 0 -- --kv fp8 --max-context 131072 --spec 4 --expert-cache 4785
+```
+
+This command selects the workload. The experimental switches existed only in the diagnostic builds. The recorded mode numbers identify those tests. Cache state carries over between requests, and sampled outputs vary even with the same seed. Small differences require further replication.
+
+- vc02 diagnostic build SHA-256 `d9fd5b945a8dc69e43bf601d52fdcba7cebd405d149f35dbfdc93e32c9f7b00f`
+- vc03 diagnostic build SHA-256 `7c5d839130809f0124e4811d4adc05655be78634f8cf5c09773cbf5d1ec44e83`

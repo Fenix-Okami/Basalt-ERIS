@@ -12,7 +12,7 @@ The [upstream table](https://basaltllm.com/community/) is maintained separately.
    The bench starts its own engine, prints the row and saves it under `docs/community/runs/`.
    Without `--community-dir`, it looks for the checkout used to build the binary. If that directory
    is missing, as it often is with a release binary, the bench prints the row without saving it.
-2. Use an `sm_89` main GPU as described in the [requirements](../README.md#requirements).
+2. Use an `sm_89` main GPU as described in the [requirements](basalt-ada.md#requirements).
    To select a single card, append `--gpu 0` for card 0. For a supported peer setup, list the main
    card first. For example, append `--gpu 1,0 --gpu-mode peer` for card 1 as the main GPU and
    card 0 as its peer. Use the device indices visible to CUDA.

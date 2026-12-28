@@ -1,0 +1,130 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1440" height="500" viewBox="0 0 1440 500" role="img" aria-labelledby="title desc">
+  <title id="title">Inside the Ryzen 9 9950X3D on ERIS</title>
+  <desc id="desc">Two eight-core Zen 5 chiplets each include 32 MiB of L3. A 64 MiB 3D V-Cache die below the left chiplet gives its eight cores 96 MiB of local L3. Both chiplets connect to the I/O die.</desc>
+  <defs>
+    <linearGradient id="night" x2="0" y2="1">
+      <stop stop-color="#020b14"/><stop offset="1" stop-color="#031727"/>
+    </linearGradient>
+    <radialGradient id="halo">
+      <stop stop-color="#029cca" stop-opacity=".52"/><stop offset="1" stop-color="#0073a8" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="silicon" x2=".75" y2="1">
+      <stop stop-color="#284e6d"/><stop offset=".36" stop-color="#122e47"/>
+      <stop offset=".72" stop-color="#071929"/><stop offset="1" stop-color="#163757"/>
+    </linearGradient>
+    <linearGradient id="metal" x2="1" y2=".3">
+      <stop stop-color="#254769"/><stop offset=".13" stop-color="#102134"/>
+      <stop offset=".36" stop-color="#365676"/><stop offset=".82" stop-color="#0e243e"/><stop offset="1" stop-color="#2a4c66"/>
+    </linearGradient>
+    <linearGradient id="memory" x2=".8" y2="1">
+      <stop stop-color="#39f5ff"/><stop offset=".38" stop-color="#007cac"/><stop offset=".7" stop-color="#00cefa"/><stop offset="1" stop-color="#74fbff"/>
+    </linearGradient>
+    <pattern id="mesh" width="48" height="83.14" patternUnits="userSpaceOnUse">
+      <path d="M24 0v13.86L0 27.71v27.72l24 13.85v13.86m0-69.28 24 13.85v27.72L24 69.28" fill="none" stroke="#0078ad"/>
+    </pattern>
+    <pattern id="banks" width="18" height="16" patternUnits="userSpaceOnUse">
+      <path fill="#033f68" fill-opacity=".68" d="M0 0h16v14H0z"/>
+      <path stroke="#b5fcff" stroke-width=".9" d="M2 3h12M2 6h12M2 9h12M2 12h12"/>
+    </pattern>
+    <pattern id="vias" width="12" height="10" patternUnits="userSpaceOnUse">
+      <circle cx="5" cy="4" r="1.9" fill="#95dfff"/>
+    </pattern>
+    <g id="core">
+      <rect width="51" height="53" rx="3" fill="#050f20" stroke="#648baa" stroke-width="2"/>
+      <rect x="3" y="3" width="45" height="46" rx="2" fill="url(#metal)" stroke="#c8ecff"/>
+      <path fill="#83cfff" d="M7 8h21v13H7zM32 8h12v35H32z"/>
+      <path fill="#218cc8" d="M7 26h9v17H7zM19 26h9v17h-9z"/>
+      <path stroke="#082c50" stroke-width="2" d="M7 13h21M7 17h21M36 8v35M40 8v35M7 33h21M7 37h21"/>
+      <path stroke="#c5edff" fill="none" d="M4 43V3h43"/>
+    </g>
+    <g id="row">
+      <use xlink:href="#core"/><use xlink:href="#core" x="57"/>
+      <use xlink:href="#core" x="114"/><use xlink:href="#core" x="171"/>
+    </g>
+    <!-- A logical diagram. The cores, cache banks and vertical spacing are schematic. -->
+    <g id="ccd" stroke-linejoin="round">
+      <path fill="url(#metal)" stroke="#729dbb" d="M-176 70.4v21.6l244 97.6V168Z"/>
+      <path fill="#08192b" stroke="#5789af" d="M68 168v21.6l176-70.4V97.6Z"/>
+      <path stroke="#84bbde" stroke-opacity=".6" fill="none" d="M-175 84 68 181l175-70"/>
+      <path stroke="#030d19" stroke-width="6" fill="none" d="M-174 78 68 175l174-69"/>
+      <path stroke="#9fdcff" stroke-width="2.5" fill="url(#silicon)" d="M0 0 244 97.6 68 168-176 70.4Z"/>
+      <g transform="matrix(1 .4 -1 .4 0 0)">
+        <use xlink:href="#row" x="11" y="10"/><use xlink:href="#row" x="11" y="113"/>
+        <path fill="#0974bf" stroke="#89dfff" stroke-width="2" d="M11 69h222v38H11Z"/>
+        <path fill="url(#vias)" d="M14 72h216v32H14Z"/>
+        <path stroke="#0b3553" stroke-width="2" d="M66 70v36m56-36v36m56-36v36"/>
+        <path stroke="#bdebff" stroke-width="2" d="M12 69h220"/>
+      </g>
+    </g>
+    <g id="stack" stroke-linejoin="round">
+      <path fill="#007ca6" stroke="#68eaff" stroke-width="2" d="M-176 70.4v20l244 97.6V168Z"/>
+      <path fill="#033961" stroke="#30dfff" stroke-width="2" d="M68 168v20l176-70.4v-20Z"/>
+      <path fill="none" stroke="#04c9f7" stroke-width="4" d="M-175 82 68 179l175-70"/>
+      <path fill="url(#memory)" stroke="#85ffff" stroke-width="3" d="M0 0 244 97.6 68 168-176 70.4Z"/>
+      <g transform="matrix(1 .4 -1 .4 0 0)">
+        <path fill="url(#banks)" d="M10 10h224v156H10Z"/>
+        <path fill="none" stroke="#96ffff" stroke-width="3.5" d="M64 10v156M122 10v156M180 10v156M10 88h224"/>
+      </g>
+    </g>
+    <g id="contact">
+      <circle r="9" fill="#051b2b" stroke="currentColor" stroke-width="2"/><circle r="4" fill="currentColor"/>
+    </g>
+  </defs>
+  <rect width="1440" height="500" fill="url(#night)"/>
+  <path fill="url(#mesh)" opacity=".13" d="M0 72h1440v428H0z"/>
+  <ellipse cx="466" cy="322" rx="438" ry="220" fill="url(#halo)"/>
+  <ellipse cx="974" cy="229" rx="403" ry="199" fill="url(#halo)" opacity=".48"/>
+  <g font-family="Segoe UI, Arial, sans-serif" fill="#e7f6ff">
+    <g transform="translate(37 11) scale(.77)">
+      <path fill="url(#memory)" d="M55 5 7 36l21-1L9 59l48-31-21 1z"/>
+      <path fill="#158bbc" d="m55 5-33 26 14-2zm-46 54 33-26-14 2z"/>
+      <path fill="#fff" d="M55 5 7 36l15-5zm2 23-15 5L9 59z"/>
+    </g>
+    <text x="99" y="47" font-size="33" font-weight="700">Ryzen 9 9950X3D</text>
+    <text x="1396" y="46" text-anchor="end" font-size="26" fill="#b5d9ee">16 cores  ·  32 threads  ·  128 MiB total L3</text>
+    <path stroke="#1e5168" stroke-width="2" d="M42 73h1356"/>
+    <path d="M42 73h236l10-8h126" stroke="#29e8ff" stroke-width="2" fill="none"/>
+
+    <!-- Both chiplets connect to the I/O die. Only one has an extra cache die. -->
+    <g fill="none" stroke-width="3" stroke="#2692b7">
+      <path d="M501 390v26l28 28h93M512 384v28l24 24h86M523 378v30l20 20h79M534 372v32l16 16h72"/>
+      <path d="M512 385v27l24 24h86" stroke="#70ecff"/>
+      <path d="M963 268v94l-74 74h-72M952 264v94l-70 70h-65M941 260v94l-66 66h-58M974 272v94l-78 78h-79"/>
+      <path d="M963 268v94l-74 74h-72" stroke="#70ecff"/>
+    </g>
+    <path fill="url(#metal)" stroke="#88aaca" stroke-width="2" d="M611 404h218v47l-15 15H626l-15-15z"/>
+    <path fill="url(#silicon)" stroke="#b3d4ef" stroke-width="2" d="M611 404l14-14h190l14 14v38l-14 14H625l-14-14z"/>
+    <text x="720" y="433" text-anchor="middle" font-weight="600" font-size="30">I/O die</text>
+    <use xlink:href="#stack" x="427" y="221"/>
+    <g fill="none" stroke="#57eeff" stroke-width="2" stroke-dasharray="5 6">
+      <path d="M251 207v83M671 234v83M495 305v83"/>
+      <path opacity=".7" d="M312 233v72M373 256v72M434 281v72M555 278v72M616 252v72"/>
+    </g>
+    <use xlink:href="#ccd" x="427" y="116"/>
+    <use xlink:href="#ccd" x="944" y="116"/>
+
+    <g font-size="28" fill="#d2edff">
+      <text x="42" y="148" font-size="50" font-weight="700" fill="#6cefff">96 MiB L3</text>
+      <text x="42" y="189">8 Zen 5 cores</text>
+      <text x="42" y="226">32 MiB built in</text>
+      <text x="42" y="313" font-size="37" font-weight="700" fill="#6cefff">+64 MiB</text>
+      <text x="42" y="351" fill="#6cefff">3D V-Cache</text>
+      <g text-anchor="end">
+        <text x="1398" y="148" font-size="50" font-weight="700" fill="#eaf8ff">32 MiB L3</text>
+        <text x="1398" y="189">8 Zen 5 cores</text>
+        <text x="1398" y="226">32 MiB built in</text>
+      </g>
+    </g>
+    <g fill="none" stroke-width="2.5" stroke-linejoin="round">
+      <path stroke="#acd4f7" d="M42 244h194l47-47h44l43-29M1398 244h-203l-28 28h-66l-43-40"/>
+      <path stroke="#5ef5ff" d="M42 369h215l39-39h68"/>
+    </g>
+    <use xlink:href="#contact" x="370" y="168" color="#def3ff"/>
+    <use xlink:href="#contact" x="1058" y="232" color="#def3ff"/>
+    <use xlink:href="#contact" x="364" y="330" color="#64ffff"/>
+    <g fill="#9dcce5" font-size="24">
+      <text x="42" y="454">ERIS logical CPUs 0–15</text>
+      <text x="1398" y="454" text-anchor="end">ERIS logical CPUs 16–31</text>
+    </g>
+  </g>
+</svg>
