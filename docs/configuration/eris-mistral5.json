@@ -1,0 +1,15 @@
+{
+  "version": 2,
+  "models": [
+    {
+      "model": "Mistral-5-Nano-Preview-MXFP4.basalt",
+      "alias": "mistral-5-nano",
+      "gpu": "0",
+      "max-context": 262144,
+      "max-running": 1,
+      "kv": "fp8",
+      "vision": "dynamic",
+      "spec": 4
+    }
+  ]
+}

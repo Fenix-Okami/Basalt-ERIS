@@ -17,6 +17,12 @@ This fork targets interactive use of one Ada GPU on a shared Windows desktop. Th
 
 ## Mistral 5 Nano Preview MXFP4
 
+### Recommended configuration
+
+Use the [ERIS model entry](configuration/eris-mistral5.json) with 262,144 positions, FP8 KV, a four-token verification window, dynamic vision and one slot on GPU 0. Leave CPU scheduling and the expert cache on automatic. This keeps long prompt matches available for structured output while the drafter adjusts to ordinary text.
+
+The [256K benchmark report](eris-mistral5-256k.md) covers the dashboard, fresh CLI starts, memory traffic and draft-depth tests. The smaller contexts and fixed placements below describe individual experiments.
+
 ### What changed
 
 - The prompt path uses block-scaled INT8 products and dense tiles sized for the request. The released expert weights remain MXFP4. A separate static library and distinct C++ types keep the original activation format for other model adapters.
@@ -108,7 +114,7 @@ The 1M row changes the last argument to 1048576. At 128K, the full 4090 fork pro
 
 The original launcher was also run with this command at 128K. It started with 5,220 slots and 542 MiB free and lost throughput on the second and third repetitions. Its JSON rate fell from 786 to 222 and 224 tokens/s. It repeatedly failed to reclaim the full expert loan. This is consistent with memory pressure, but the measurements cannot establish the cause. Those runs do not provide a stable speed baseline.
 
-The 128K fork run averaged 50.8 GB/s during CPU expert batches. The full 46.31 GiB RAM expert pool was already CUDA-pinned. The author's relay for systems where some layers cannot be pinned has little to do in that case. Conversation took a median 10.69 ms per window, with 83.34% of expert lookups hitting VRAM. The author reports about 7.94 ms for short windows, measured separately. The width mix is a potential confounder.
+The 128K fork run averaged 50.8 GB/s during CPU expert batches. The full 46.31 GiB RAM expert pool was already CUDA-pinned. The author's relay for systems where some layers cannot be pinned has little to do in that case. Conversation took a median 10.69 ms per window, with 83.34% of expert lookups hitting VRAM. The author reports 7.94 ms for two- to four-row windows. The [timing breakdown](eris-mistral5-256k.md#where-the-time-goes) separates full steps from time inside the verifier.
 
 The full fork alone did not reproduce the published decode rates on ERIS. The other system used a Ryzen 9 7950X, 64 GB and CUDA 13.5. Available VRAM, expert placement, memory bandwidth, compiler and background load were not matched across the two machines. No single hardware cause was isolated.
 
