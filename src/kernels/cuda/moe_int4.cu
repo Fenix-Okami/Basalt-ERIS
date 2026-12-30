@@ -14,7 +14,13 @@ constexpr int H = 2048, F = 512, matrix_bytes = H * F / 128 * 66;
 // Two consecutive nibbles in each byte, paired with the values eight channels later.
 __device__ __forceinline__ void unpack(const uint8_t* row, int off, uint32_t& lo, uint32_t& hi) {
     const uint32_t s = *reinterpret_cast<const uint16_t*>(row + 64) * 0x00010001u;
-    const uint32_t pair = row[off] | ((uint32_t) row[off + 4] << 16);
+    // Adjacent partial sums take adjacent bytes in each half. Load one
+    // aligned pair per lane, then exchange the halves across those sums.
+    const int at = (off & ~1) + 4 * (off & 1);
+    const uint32_t a = *reinterpret_cast<const uint16_t*>(row + at);
+    const uint32_t b = __shfl_xor_sync(0xffffffffu, a, 8);
+    // Only bytes 0 and 2 survive the nibble masks below.
+    const uint32_t pair = __byte_perm(a, b, (off & 1) ? 0x0105 : 0x0400);
     const auto convert = [=](uint32_t b) {
         // Half-precision 1024 + code, minus 1032, yields the signed weight before scaling.
         const uint32_t bits = (b & 0x000f000fu) | 0x64006400u;
@@ -40,7 +46,7 @@ __device__ __forceinline__ void product(const unsigned long long* table, const i
     const uint8_t* blob = reinterpret_cast<const uint8_t*>(table[ids[slot]]);
     const uint8_t* w = blob + (Gate ? 0 : 2 * matrix_bytes) + r * stride;
     float d[4] = {};
-#pragma unroll 4
+#pragma unroll 1
     for (int k = 0; k < K / 128; ++k) {
 #pragma unroll
         for (int j = 0; j < 2; ++j) {

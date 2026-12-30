@@ -143,6 +143,7 @@ __device__ __forceinline__ void norm_q8(const DecRecArgs& a, int t, int head, in
     const float yv = oc * scale * gam * act;
     if (a.y) a.y[(size_t) t * value_dim + head * S + col] = yv;
     if (a.y16) a.y16[(size_t) t * value_dim + head * S + col] = __bfloat16_as_ushort(__float2bfloat16_rn(yv));
+    if (!a.yq) return;
     float amax = fabsf(yv), sum = yv;
 #pragma unroll
     for (int o = 16; o > 0; o >>= 1) {

@@ -318,6 +318,12 @@ static inline void win_attn(Model& m, const Layer& L, uint16_t* kc, uint16_t* vc
     win_attn_out(m, L, T, s, k5);
 }
 
+// A feature step always keeps its one input row. The split recurrence may
+// store the new state immediately while the convolution still needs a commit.
+static inline bool inline_feature_state(const Model& m, int rows) {
+    return !kOneRowAlt && m.o.decode_only && m.g.moe_type == kTypeInt4G128 && rows == 1;
+}
+
 static inline void win_gdn(Model& m, SessionState& st, const Layer& L, int gi, int T, cudaStream_t s, const int32_t* tree_parent = nullptr) {
     const Geometry& g = m.g;
     WindowScratch& b = m.ws;
@@ -338,6 +344,12 @@ static inline void win_gdn(Model& m, SessionState& st, const Layer& L, int gi, i
     kernels::dec_gdn_rec(a, T, s);
 #else
     a.o = b.y;
+    if (L.out.type == kTypeInt4G128) {
+        // The output projection consumes the normalized BF16 rows directly.
+        a.yq = nullptr;
+        a.y = nullptr;
+    }
+    a.single_in_place = inline_feature_state(m, T);
     kernels::dec_gdn_rec_split(a, T, s);
     kernels::dec_gdn_rec_norm(a, T, s);
 #endif
@@ -430,8 +442,14 @@ static inline void win_ffn(Model& m, const Layer& L, int T, cudaStream_t s) {
         cudaStreamWaitEvent(m.ffn_side, m.ffn_fork, 0);
         {
             kernels::PdlScope p(kernels::pdl_state().on, true);   // its first kernel follows the wait
-            prod_swiglu(m, L.gate, L.up, b.xn, xq, b.h, T, m.ffn_side);
-            prod(m, L.down, wact(m, b.h, L.down.type, g.n_ff, T, m.ffn_side), b.tmp, T, m.ffn_side);
+            if (g.moe_type == kTypeInt4G128 && L.gate.type == kTypeQ8P && L.up.type == kTypeQ8P && L.down.type == kTypeQ8P) {
+                prod_group(m, b.xn, xq, L.gate.type, {{&L.gate, b.g}, {&L.up, b.u}}, T, m.ffn_side);
+                kernels::swiglu_bf16(b.g, b.u, b.xq, T, g.n_ff, g.n_ff, m.ffn_side);
+                prod(m, L.down, b.xq, b.tmp, T, m.ffn_side);
+            } else {
+                prod_swiglu(m, L.gate, L.up, b.xn, xq, b.h, T, m.ffn_side);
+                prod(m, L.down, wact(m, b.h, L.down.type, g.n_ff, T, m.ffn_side), b.tmp, T, m.ffn_side);
+            }
         }
         cudaEventRecord(m.ffn_join, m.ffn_side);
         moe_apply(m, L, b.x, b.xn, b.tmp, T, false, s, m.ffn_join);

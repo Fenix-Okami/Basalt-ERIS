@@ -1,0 +1,105 @@
+--- a/kernels/drama.cu
++++ b/kernels/drama.cu
+@@ -1,3 +1,4 @@
++// Modified top-32 selection for the ERIS single-stream test. Derived from drama-rs 3dd8d74d, Apache-2.0.
+ // CUDA kernels for drama-rs: Fish Audio Drama 3 inference on a single consumer GPU.
+ //
+ // Conventions
+@@ -1764,8 +1765,8 @@
+ constexpr int PER_T = 5;  // elements per thread (n <= 5 * 1024)
+
+ struct TopShared {
+-  float wv[32 * TOPC];
+-  int wi[32 * TOPC];
++  float wv[32 * (TOPC+1)];
++  int wi[32 * (TOPC+1)];
+   float tv[TOPC];
+   int ti[TOPC];
+   float red[32];
+@@ -1774,51 +1775,54 @@
+
+ DEV bool better(float av, int ai, float bv, int bi) { return av > bv || (av == bv && ai < bi); }
+
++DEV unsigned rank_bits(float x) {
++  unsigned u = x == 0.f ? 0u : __float_as_uint(x);
++  return u & 0x80000000u ? ~u : u ^ 0x80000000u;
++}
+ DEV void warp_argmax(float& v, int& i, int& l) {
+-#pragma unroll
+-  for (int o = 16; o > 0; o >>= 1) {
+-    const float ov = __shfl_xor_sync(0xffffffffu, v, o);
+-    const int oi = __shfl_xor_sync(0xffffffffu, i, o);
+-    const int ol = __shfl_xor_sync(0xffffffffu, l, o);
+-    if (better(ov, oi, v, i)) v = ov, i = oi, l = ol;
+-  }
+-}
+-
+-// Leaves the 32 largest logits (descending, index tie-break) in sh.tv / sh.ti and each
+-// thread's own elements in v / id.
++  unsigned own = rank_bits(v);
++  unsigned high = __reduce_max_sync(0xffffffffu, own);
++  int win = __reduce_min_sync(0xffffffffu, own == high ? i : 0x7fffffff);
++  int lane = __ffs(__ballot_sync(0xffffffffu, own == high && i == win)) - 1;
++  v = __shfl_sync(0xffffffffu, v, lane);
++  i = win;
++  l = lane;
++}
++
+ DEV void top32(const float* __restrict__ logits, int n, TopShared& sh, float* v, int* id) {
+   const int lane = threadIdx.x & 31, w = threadIdx.x >> 5;
++  unsigned work[PER_T];
+ #pragma unroll
+   for (int e = 0; e < PER_T; ++e) {
+     const int i = threadIdx.x + SAMPLE_THREADS * e;
+     v[e] = i < n ? logits[i] : -INFINITY;
+     id[e] = i < n ? i : 0x7fffffff;
+-  }
+-  float rv[PER_T];
+-#pragma unroll
+-  for (int e = 0; e < PER_T; ++e) rv[e] = v[e];
++    work[e] = i < n ? rank_bits(v[e]) : 0;
++  }
++#pragma unroll 4
+   for (int r = 0; r < TOPC; ++r) {
+-    float bv = -INFINITY;
+-    int bi = 0x7fffffff, be = 0;
+-#pragma unroll
+-    for (int e = 0; e < PER_T; ++e)
+-      if (better(rv[e], id[e], bv, bi)) bv = rv[e], bi = id[e], be = e;
+-    float mv = bv;
+-    int mi = bi, ml = lane;
+-    warp_argmax(mv, mi, ml);
+-    if (lane == ml) {
+-#pragma unroll
+-      for (int e = 0; e < PER_T; ++e)
+-        if (e == be) rv[e] = -INFINITY;
+-    }
+-    if (lane == 0) sh.wv[w * TOPC + r] = mv, sh.wi[w * TOPC + r] = mi;
++    unsigned hi = 0;
++#pragma unroll
++    for (int e = 0; e < PER_T; ++e) hi = max(hi, work[e]);
++    hi = __reduce_max_sync(0xffffffffu, hi);
++    int best = 0x7fffffff;
++#pragma unroll
++    for (int e = PER_T-1; e >= 0; --e) if(work[e] == hi) best = id[e];
++    best = __reduce_min_sync(0xffffffffu,best);
++#pragma unroll
++    for (int e = 0; e < PER_T; ++e) if(id[e] == best) work[e] = 0;
++    if (lane == 0) {
++        sh.wv[w * (TOPC+1) + r] = __uint_as_float(hi & 0x80000000u ? hi ^ 0x80000000u : ~hi);
++        sh.wi[w * (TOPC+1) + r] = best;
++    }
+   }
+   __syncthreads();
+   if (w == 0) {
+-    int ptr = 0;
++    int ptr = lane * (TOPC+1);
++#pragma unroll 4
+     for (int r = 0; r < TOPC; ++r) {
+-      float hv = ptr < TOPC ? sh.wv[lane * TOPC + ptr] : -INFINITY;
+-      int hi = ptr < TOPC ? sh.wi[lane * TOPC + ptr] : 0x7fffffff;
++      float hv = sh.wv[ptr];
++      int hi = sh.wi[ptr];
+       int hl = lane;
+       warp_argmax(hv, hi, hl);
+       if (lane == hl) ++ptr;

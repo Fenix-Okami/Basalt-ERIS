@@ -51,6 +51,11 @@ top eight slots to the gate/up and down products. Each warp uses separate tensor
 groups for the four partial sums and adds them in the same order as the grouped product.
 Both paths use FP16 expert activations and FP32 accumulation. The shared experts, embedding
 and output head follow the standard backbone conversion.
+
+For single-row INT4 feature steps the split recurrence stores each layer's updated state
+in place. The CUDA graph rotates the convolution history once. The expert products load
+adjacent bytes in pairs and exchange them between lanes before the same half-precision
+multiply. Routing keeps the softmax and reduction order, including ties and zero weights.
 Chat, drafting and the chunked chat prefill path do not support this format.
 
 ## Build
@@ -125,7 +130,10 @@ Zero indicates that the work was queued. CUDA events order the decoder after pre
 caller stream and its outputs before subsequent work on that stream. Keep the arrays alive through
 the dependency. Check asynchronous errors when synchronizing the caller stream. The session advances
 its position on the CPU and replays its own CUDA graph. Call the backbone outside graph capture.
-An external codebook graph can replay between calls on the same stream.
+An external codebook graph can replay between calls on the same stream. A captured
+one-row INT4 continuation can replay on a non-default caller stream. Events keep
+the session ordered across caller stream changes. The first call still captures on
+the session stream.
 
 The caller decodes the sequence of audio codes into a waveform. The library does not load the
 audio modules, run a server, or start a text drafter. See [Fish's model](https://github.com/fishaudio/fish-speech/blob/0f8a12e8a651062fdee9c33a894bdccd3a8513f1/fish_speech/models/text2semantic/fish_omni/model.py)
@@ -217,15 +225,18 @@ stride, tensor count and semantic range. It does not start an inference session.
 
 On an idle GPU, `int4_g128_parity` checks random projections and routed products against
 double-precision CPU references. It checks projection widths from one to sixteen rows and
-compares each direct expert intermediate and output with the grouped calculation. The timings
-replay CUDA graphs with rotating weight buffers. The eight-row expert test uses disjoint
-experts to measure memory traffic. Real prompts can share experts across rows.
+compares each direct expert intermediate and output with the grouped calculation. It checks
+top-eight routing with tied and underflowed probabilities and compares single-row routing
+and residuals with a two-row call. The timings replay CUDA graphs with rotating weights.
+The eight-row expert test uses disjoint experts to measure memory traffic. Real prompts can
+share experts across rows.
 For each supported pack run `qwen35_drama3_session_test` with the pack path, or set `BASALT_DRAMA3_PACK`
 and run `ctest --test-dir build-drama3 -R qwen35_drama3 --output-on-failure`. The session test
 compares the Q8 products with double precision and checks widths 2, 4 and 8 against serial
 prompts and feedback, including different lengths, reference reuse, reversed slots and
-context exhaustion. It also checks the first semantic prediction, reset, context bounds, malformed inputs and five cached
-steps against a full token-ID prompt. It checks CUDA buffers on a default and a nonblocking stream.
+context exhaustion. It checks the first semantic prediction, reset, context bounds, malformed inputs and five cached
+steps against a full token-ID prompt. It also alternates between the default and
+a nonblocking CUDA stream without host synchronization between steps.
 Each embedded prefix of the 23-row fixture must produce the same hidden rows and final scores as
 one-row decoding. A subsequent step checks the cache across both full and partial windows.
 
@@ -250,3 +261,37 @@ fell from 1269 to 269 ms. The first 128 steps averaged 4.17 and 4.21 ms per step
 The eight-row build first captured its one-row graph during continuation. Warm steps averaged
 4.18 ms for both builds. This check used a 1082-row context with all experts on the GPU.
 Measure speech generation separately with the codebook decoder and codec loaded.
+
+### Single-stream INT4 throughput
+
+On one RTX 4090 at 450 W, eight EUV lithography paragraphs produced 198.391 s of audio
+(4,272 frames in 4,288 steps). The G128 backbone, all experts, Q8 tower and codec ran on
+that card. The embedding table stayed in pinned host memory. Each run used a fresh process,
+one slot, 1,152 rows, seed 137 and one reference. The first paragraph filled the reference
+cache and each subsequent paragraph reused 200 rows.
+
+| Build and client | Backbone per step | Decode | Through final MP3 | Elapsed seconds per run |
+|---|---:|---:|---:|---:|
+| A · `d29397c9a` | 3.073 ms | 9.25× | 8.77× | 22.5529, 22.7040 |
+| B · Updated library, same client | 2.586 ms | 10.22× | 9.65× | 20.5756, 20.5492 |
+| C · Updated library and optimized client | 2.586 ms | 10.59× | 10.11× | 19.6109, 19.6177 |
+
+Run order was A, B, C, C, B, A. Ratios divide audio duration by mean processing time.
+Decode covers the frame loop. File timing starts at first prefill and ends after the last
+320 kb/s MP3 write. It excludes loading, tokenization, warmup and HTTP. CUDA events measured
+the backbone over the last 56 of 64 warmup steps. All 48 MP3s and all 48 code arrays matched
+the serial controls byte for byte. These are offline results for this workload.
+
+B needs only a library rebuild. C also requires these changes in the external speech client.
+The Basalt server does not apply them automatically.
+
+1. In a clean [drama-rs checkout](https://github.com/apiplant/drama-rs/tree/3dd8d74dc23c5d361820dbf690a74ae44b9a13d2),
+   use `git apply` with the [top-32 sampler patch](drama3-top32.patch). Rebuild the client's
+   audio library from `kernels/drama.cu` for `sm_89`. The patch uses warp reductions and
+   retains index tie-breaking. All 4,224 sampled IDs and codes matched the original sampler.
+2. Every four frames, enqueue a copy of the completed codes to pinned memory after the tower
+   writes them. Record an event before queuing the last backbone step of that group. Wait on
+   the event to check EOS and exclude it and all later rows from the codec input.
+3. Decode the first four frames, then chunks of 16 and the final remainder in order. Feed PCM
+   to one CPU encoder per utterance as chunks arrive. Flush once at EOS and wait for all
+   writes before stopping the timer.

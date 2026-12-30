@@ -84,6 +84,16 @@ void cuda_rows(Drama3Session* h, const std::vector<float>& rows, const std::vect
     gpu(cudaMemcpyAsync(actual.data(), scores, sizeof actual, cudaMemcpyDeviceToHost, stream));
     gpu(cudaStreamSynchronize(stream));
     if (hidden != cached || logits != actual) throw std::runtime_error("CUDA feedback differs from the token prompt");
+    if (stream) {
+        // Alternate caller streams, with no host synchronization between graph replays.
+        check(drama3_prefill_embeddings_cuda(h, b.p, prefix, out, scores, stream));
+        for (int i = prefix; i < n; ++i)
+            check(drama3_step_cuda(h, b.p + i * width, out + i * width, scores, (n - i) % 2 ? stream : nullptr));
+        gpu(cudaMemcpyAsync(cached.data(), out, bytes, cudaMemcpyDeviceToHost, stream));
+        gpu(cudaMemcpyAsync(actual.data(), scores, sizeof actual, cudaMemcpyDeviceToHost, stream));
+        gpu(cudaStreamSynchronize(stream));
+        if (hidden != cached || logits != actual) throw std::runtime_error("changing CUDA streams changed feedback");
+    }
     int reused = -1;
     if (!drama3_prefill_cached_cuda(h, b.p, n, n, out, scores, stream, &reused))
         throw std::runtime_error("accepted a prefix without a suffix");

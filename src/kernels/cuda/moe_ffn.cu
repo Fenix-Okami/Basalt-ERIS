@@ -22,6 +22,37 @@ __device__ __forceinline__ float warp_sum(float v) {
     return v;
 }
 
+// Keep eight probabilities per lane in registers. A tie goes to the lowest expert index.
+// Positive float bits are ordered. Add one so that zero probabilities
+// (underflow) still beat the zero marker of a removed candidate.
+__device__ __forceinline__ void select_eight(const float* p, int lane, int32_t* idx, float* wgt) {
+    unsigned int v[8];
+#pragma unroll
+    for (int i = 0; i < 8; ++i) v[i] = __float_as_uint(p[32 * i + lane]) + 1;
+    float sum = 0.f, own = 0.f;
+#pragma unroll
+    for (int k = 0; k < 8; ++k) {
+        unsigned int best = 0;
+#pragma unroll
+        for (int i = 0; i < 8; ++i) best = max(best, v[i]);
+        best = __reduce_max_sync(0xffffffffu, best);
+        int id = 256;
+#pragma unroll
+        for (int i = 7; i >= 0; --i)
+            if (v[i] == best) id = 32 * i + lane;
+        id = __reduce_min_sync(0xffffffffu, id);
+        if (lane == k) {
+            idx[k] = id;
+            own = __uint_as_float(best - 1);
+        }
+        sum += __uint_as_float(best - 1);
+#pragma unroll
+        for (int i = 0; i < 8; ++i)
+            if (id == 32 * i + lane) v[i] = 0;
+    }
+    if (lane < 8) wgt[lane] = own * (1.0f / fmaxf(sum, 6.103515625e-5f));
+}
+
 // softmax and the n_used largest of a token's logits (a block of 256 threads per token)
 __global__ void top_k_kernel(const float* __restrict__ logits, int ld, int n_expert, int n_used, int32_t* __restrict__ idx,
                              float* __restrict__ wgt) {
@@ -56,6 +87,10 @@ __global__ void top_k_kernel(const float* __restrict__ logits, int ld, int n_exp
     __syncthreads();
     for (int i = tid; i < n_expert; i += blockDim.x) p[i] /= z;
     __syncthreads();
+    if (n_expert == 256 && n_used == 8) {
+        if (tid < 32) select_eight(p, lane, idx + 8 * t, wgt + 8 * t);
+        return;
+    }
     if (tid < 32) {   // n_used rounds of arg-max over the warp's slice of the probabilities, ties to the lower expert
         float sum = 0.0f;
         for (int k = 0; k < n_used; ++k) {
@@ -115,7 +150,7 @@ __global__ void __launch_bounds__(1024) group_kernel(const int32_t* __restrict__
 template <int NC>
 __global__ void __launch_bounds__(256) router_kernel(const float* __restrict__ x, const uint16_t* __restrict__ w, int T, int rows,
                                                      float* __restrict__ logits, int ld) {
-    const int lane = threadIdx.x & 31, r = blockIdx.x * 8 + (threadIdx.x >> 5);
+    const int lane = threadIdx.x & 31, r = blockIdx.x * (blockDim.x >> 5) + (threadIdx.x >> 5);
     if (r >= rows) return;
     constexpr int K = NC * 256;
     float wr[NC * 8];
@@ -149,14 +184,15 @@ __global__ void __launch_bounds__(256) router_kernel(const float* __restrict__ x
 __device__ __forceinline__ float load_y(const float* y, size_t i) { return y[i]; }
 __device__ __forceinline__ float load_y(const __half* y, size_t i) { return __half2float(y[i]); }
 
-template <typename Y>
+template <typename Y, int Used = 0>
 __global__ void combine_kernel(uint16_t* __restrict__ resid, const Y* __restrict__ y, const float* __restrict__ wgt,
                                const float* __restrict__ sgate, int ld, const float* __restrict__ shared, int n_used, int hidden) {
     const int t = blockIdx.x;
     const float sg = 1.0f / (1.0f + __expf(-sgate[(size_t) t * ld]));
-    for (int c = threadIdx.x; c < hidden; c += blockDim.x) {
+    const int count = Used ? Used : n_used;
+    for (int c = blockIdx.y * blockDim.x + threadIdx.x; c < hidden; c += blockDim.x * gridDim.y) {
         float routed = 0.0f;
-        for (int k = 0; k < n_used; ++k) routed += wgt[(size_t) t * n_used + k] * load_y(y, ((size_t) t * n_used + k) * hidden + c);
+        for (int k = 0; k < count; ++k) routed += wgt[(size_t) t * n_used + k] * load_y(y, ((size_t) t * n_used + k) * hidden + c);
         const size_t at = (size_t) t * hidden + c;
         const float r = __uint_as_float((uint32_t) resid[at] << 16);
         resid[at] = __bfloat16_as_ushort(__float2bfloat16_rn((r + routed) + sg * shared[at]));
@@ -188,7 +224,9 @@ void router(const float* x, const uint16_t* w, int T, int hidden, int rows, floa
     // a window's tokens over block rows of about four each, so many rows do not walk one block's tokens in turn; NC is the
     // hidden size in 256-value blocks
     const dim3 grid((unsigned) ((rows + 7) / 8), (unsigned) ((T + 3) / 4));
-    if (hidden == 2048) launch_pdl(router_kernel<8>, grid, dim3(256), 0, (cudaStream_t) stream, x, w, T, rows, logits, ld);
+    if (hidden == 2048 && T == 1 && rows == 257)
+        launch_pdl(router_kernel<8>, dim3(129), dim3(64), 0, (cudaStream_t) stream, x, w, T, rows, logits, ld);
+    else if (hidden == 2048) launch_pdl(router_kernel<8>, grid, dim3(256), 0, (cudaStream_t) stream, x, w, T, rows, logits, ld);
     else launch_pdl(router_kernel<12>, grid, dim3(256), 0, (cudaStream_t) stream, x, w, T, rows, logits, ld);
     check("moe router");
 }
@@ -216,7 +254,9 @@ void group(const int32_t* idx, int T, int n_used, int n_expert, int32_t* bounds,
 void combine(uint16_t* resid, const float* y, const float* wgt, const float* sgate, int ld, const float* shared, int T, int n_used,
              int hidden, void* stream) {
     if (T <= 0) return;
-    combine_kernel<float><<<T, 256, 0, (cudaStream_t) stream>>>(resid, y, wgt, sgate, ld, shared, n_used, hidden);
+    if (n_used == 8 && hidden == 2048 && T == 1)
+        combine_kernel<float, 8><<<dim3(1, 32), 64, 0, (cudaStream_t) stream>>>(resid, y, wgt, sgate, ld, shared, n_used, hidden);
+    else combine_kernel<float><<<T, 256, 0, (cudaStream_t) stream>>>(resid, y, wgt, sgate, ld, shared, n_used, hidden);
     check("moe combine");
 }
 

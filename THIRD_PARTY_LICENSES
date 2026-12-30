@@ -765,3 +765,5 @@ drama-rs (https://github.com/apiplant/drama-rs), Apache License 2.0
 The Q8 row products and RMS normalization in src/models/qwen35/drama3_tower.cu
 adapt kernels/drama.cu at 3dd8d74dc23c5d361820dbf690a74ae44b9a13d2 for
 independent speech sequences. The license is reproduced above.
+The optional docs/model-file/drama3-top32.patch modifies top-32 sampling
+in the same source file at that revision under the same license.

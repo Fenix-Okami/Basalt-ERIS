@@ -184,6 +184,43 @@ void dense(int cols, int rows, bool residual) {
     bench(residual ? "output T=8" : "qkv T=8", w.size(), [&](void* st, int i) { project(8, st, i); });
 }
 
+// An eight-way tie can span every warp. Underflow must still return distinct experts.
+void routing() {
+    constexpr int E = 256, ld = E + 1;
+    std::vector<float> scores(3 * ld, 0.0f);
+    scores[ld + 191] = 1000.f;
+    for (int k = 0; k < K; ++k) scores[2 * ld + 31 + 32 * k] = 2.0f;
+    Buffer<float> logits(scores), weights(3 * K);
+    Buffer<int32_t> ids(3 * K);
+    moe::top_k(logits.p, ld, 3, E, K, ids.p, weights.p, nullptr);
+    const auto id = ids.read();
+    const auto wt = weights.read();
+    for (int k = 0; k < K; ++k) {
+        if (id[k] != k || wt[k] != 0.125f || id[K + k] != (k == 0 ? 191 : k - 1) ||
+            wt[K + k] != (k == 0 ? 1.f : 0.f) || id[2 * K + k] != 31 + 32 * k)
+            throw std::runtime_error("top-eight tie or softmax underflow");
+    }
+    std::mt19937 gen(31);
+    std::vector<float> x(2 * H), shared(2 * H), y(2 * K * H);
+    std::vector<uint16_t> w(ld * H), r(2 * H);
+    auto draw = [&] { return (int(gen() % 1025) - 512) / 256.f; };
+    for (auto& v : x) v = draw();
+    for (auto& v : shared) v = draw();
+    for (auto& v : y) v = draw();
+    for (auto& v : w) v = __bfloat16_as_ushort(__float2bfloat16_rn(draw()));
+    for (auto& v : r) v = __bfloat16_as_ushort(__float2bfloat16_rn(draw()));
+    Buffer<float> in(x), side(shared), expert(y), one(ld), two(2 * ld);
+    Buffer<uint16_t> router(w), a(r), b(r);
+    moe::router(in.p, router.p, 1, H, ld, one.p, ld, nullptr);
+    moe::router(in.p, router.p, 2, H, ld, two.p, ld, nullptr);
+    if (std::memcmp(one.read().data(), two.read().data(), ld * sizeof(float)))
+        throw std::runtime_error("single-row router differs from batch");
+    moe::combine(a.p, expert.p, weights.p, one.p + E, ld, side.p, 1, K, H, nullptr);
+    moe::combine(b.p, expert.p, weights.p, two.p + E, ld, side.p, 2, K, H, nullptr);
+    if (std::memcmp(a.read().data(), b.read().data(), H * sizeof(uint16_t)))
+        throw std::runtime_error("single-row combine differs from batch");
+}
+
 void experts() {
     constexpr int E = 256, pairs = T * K;
     const size_t blob = moe::blob_bytes(H, F, 47), mat = blob / 3;
@@ -272,6 +309,7 @@ int main() try {
     if (cudaGetDeviceCount(&n) != cudaSuccess || !n) return 77;
     dense(H, 8192, false);
     dense(4096, H, true);
+    routing();
     experts();
     return 0;
 } catch (const std::exception& e) {

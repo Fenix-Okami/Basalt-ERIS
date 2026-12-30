@@ -52,7 +52,7 @@ __device__ __forceinline__ float warp_sum(float v) {
 }
 // One warp per output row. Two 128-channel groups occupy a warp. Reuse each
 // packed word and scale across prompt rows without changing any dot's FMA order.
-template<int Tokens>
+template<int Tokens, int Unroll = 2>
 __device__ __forceinline__ void int4_product(const Call& c, const uint16_t* act, int row, int t, int lane) {
     int m = 0;
     while (row >= c.m[m].rows) {
@@ -64,7 +64,7 @@ __device__ __forceinline__ void int4_product(const Call& c, const uint16_t* act,
     const uint16_t* w = reinterpret_cast<const uint16_t*>(a.w) + (size_t) row * (K / 128) * 33;
     const uint4* x = reinterpret_cast<const uint4*>(act + (size_t) t * K);
     float acc[Tokens] = {};
-#pragma unroll (Tokens == 1 ? 4 : 2)
+#pragma unroll (Unroll)
     for (int k = 0; k < K / 256; ++k) {
         const uint16_t* chunk = w + (2 * k + (lane >> 4)) * 33;
         const uint16_t* pair = chunk + 2 * (lane & 15);
@@ -100,11 +100,11 @@ __device__ __forceinline__ void int4_product(const Call& c, const uint16_t* act,
     }
 }
 
-template<int Tokens>
+template<int Tokens, int Unroll = 2>
 __global__ void int4_kernel(Call c, const uint16_t* act) {
     pdl_wait();
     pdl_launch_dependents();
-    int4_product<Tokens>(c, act, (blockIdx.x * blockDim.x + threadIdx.x) >> 5, blockIdx.y * Tokens, threadIdx.x & 31);
+    int4_product<Tokens, Unroll>(c, act, (blockIdx.x * blockDim.x + threadIdx.x) >> 5, blockIdx.y * Tokens, threadIdx.x & 31);
 }
 
 void int4_gemm(const Call& c, const void* act, int T, void* stream) {
@@ -122,8 +122,10 @@ void int4_gemm(const Call& c, const void* act, int T, void* stream) {
     const int blocks = (rows + 3) / 4;
     if (T % 4 == 0)
         launch_pdl(int4_kernel<4>, dim3(blocks, T / 4), dim3(128), 0, (cudaStream_t) stream, c, x);
+    else if (c.K == 2048 && T == 1)
+        launch_pdl((int4_kernel<1, 1>), dim3(blocks), dim3(128), 0, (cudaStream_t) stream, c, x);
     else
-        launch_pdl(int4_kernel<1>, dim3(blocks, T), dim3(128), 0, (cudaStream_t) stream, c, x);
+        launch_pdl((int4_kernel<1, 4>), dim3(blocks, T), dim3(128), 0, (cudaStream_t) stream, c, x);
     check("window gemm: INT4_G128");
 }
 
@@ -502,9 +504,12 @@ void norm_pack(const float* x, const float* w, float eps, int64_t K, int T, void
 
 void norm_pack(const uint16_t* x, const float* w, float eps, int64_t K, int T, void* act, float* xn, void* stream) {
     if (T <= 0) return;
-    // At 5120 inputs every thread can keep its ten residuals in the
+    // At these widths every thread can keep its residuals in the
     // reduction order. Skip the vector path's shared copy and reread.
-    if (K == 5120) {
+    if (K == 2048) {
+        launch_pdl(norm_pack_kernel<uint16_t, 2048>, dim3(T), dim3(kPackThreads), 0, (cudaStream_t) stream, x, w, eps,
+                   K, (uint16_t*) act, xn);
+    } else if (K == 5120) {
         launch_pdl(norm_pack_kernel<uint16_t, 5120>, dim3(T), dim3(kPackThreads), 0, (cudaStream_t) stream, x, w, eps,
                    K, (uint16_t*) act, xn);
     } else if ((K & 7) == 0 && K <= (int64_t) kPackVecMaxChunks * kPackVecThreads * 8 &&

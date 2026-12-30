@@ -4,7 +4,7 @@
 
 namespace basalt::dense {
 
-void commit_window(Model& m, SessionState& st, int n, cudaStream_t s, bool conv_only) {
+static void write_window(Model& m, SessionState& st, int n, cudaStream_t s, bool conv_only) {
     const Geometry& g = m.g;
     const int C = g.conv_channels();
     if (m.n_gdn == 0 || n <= 0) return;
@@ -26,6 +26,11 @@ void commit_window(Model& m, SessionState& st, int n, cudaStream_t s, bool conv_
     a.n_keep = m.o.decode_only ? b.iota + n : st.n_keep;
     a.conv_only = conv_only ? 1 : 0;
     kernels::gdn_commit_layers(a, s, 64, n);
+}
+
+void commit_window(Model& m, SessionState& st, int n, cudaStream_t s, bool conv_only) {
+    if (m.n_gdn == 0 || n <= 0) return;
+    write_window(m, st, n, s, conv_only);
     if (m.commit_n < m.commit_ev.size()) cudaEventRecord(m.commit_ev[m.commit_n++], s);
     else cudaStreamSynchronize(s);   // (more commits than events between two windows: this one lands before the next)
 }
@@ -55,6 +60,7 @@ void window_body(Model& m, SessionState& st, int T, int64_t pos, const kernels::
     }, s);
     if (m.lb > 0) return;   // the second card of a split has no head
     if (features) {
+        if (inline_feature_state(m, T)) write_window(m, st, 1, s, true);
         // The caller can vary the set of output rows without recapturing the layers.
         wg::norm_pack(b.x, w.out_norm, g.eps, H, T, b.xq, b.xn, s);
         return;
@@ -71,9 +77,9 @@ namespace {
 // One card's window: its inputs uploaded, then its graph for T rows (the first window of T rows runs as launched, then is
 // captured for the next ones).  `tokens` null: the card takes its rows from the other (a split's second card).
 bool launch_window(Model& m, SessionState& st, const int32_t* tokens, int T, int64_t pos, const int32_t* pos3,
-                   std::string& err, const kernels::DraftTree* tree, const FeatureRows* rows = nullptr) {
+                   std::string& err, const kernels::DraftTree* tree, const FeatureRows* rows = nullptr, cudaStream_t replay = nullptr) {
     WindowScratch& b = m.ws;
-    const cudaStream_t s = st.stream;
+    const cudaStream_t s = replay ? replay : st.stream;
     auto cuda_fail = [&](const char* what, cudaError_t e) {
         err = std::string(what) + ": " + cudaGetErrorString(e);
         (void) cudaGetLastError();
@@ -173,11 +179,17 @@ model::Result Session::features(const FeatureRows& rows) {
         if (s.first < 0 || s.count < 0 || s.first > g_.n_vocab - s.count || (s.count && !s.dest))
             return fail("invalid feature output range");
     if (auto r = kv_back(rows.pos + rows.count); !r.ok()) return r;
-    const auto stream = st_.stream;
     const auto caller = static_cast<cudaStream_t>(rows.stream);
+    const auto owner = st_.stream;
+    // A captured continuation can run on the caller stream. Keep the
+    // session stream ordered even if the caller changes streams next time.
+    const bool direct = rows.device && caller && inline_feature_state(m_, rows.count) &&
+                        committed_ == 1 && rows.pos == pend_pos_ + 1 && st_.wg[0][1] && !commit_pending_;
+    const auto stream = direct ? caller : owner;
     const auto kind = rows.device ? cudaMemcpyDeviceToDevice : cudaMemcpyDeviceToHost;
-    // The dedicated decoder never runs prompt chunks, so their events can order its caller's stream.
-    if (rows.device && (cudaEventRecord(m_.pre_in, caller) != cudaSuccess ||
+    const auto peer = direct ? owner : caller;
+    // The dedicated decoder can use the prompt events to order the two streams.
+    if (rows.device && (cudaEventRecord(m_.pre_in, peer) != cudaSuccess ||
                         cudaStreamWaitEvent(stream, m_.pre_in, 0) != cudaSuccess))
         return fail("could not wait for feature inputs");
     struct DrainOnError {
@@ -191,9 +203,13 @@ model::Result Session::features(const FeatureRows& rows) {
         const auto pos = rows.pos + i;
         if (auto r = settle(pos); !r.ok()) return r;
         const auto* token = rows.tokens ? rows.tokens + i : nullptr;
-        if (!launch_window(m_, st_, token, T, pos, nullptr, err, nullptr, &rows)) return fail(err);
+        if (!launch_window(m_, st_, token, T, pos, nullptr, err, nullptr, &rows, direct ? caller : nullptr))
+            return fail(err);
         if (auto e = cudaMemcpyAsync(rows.hidden + i * H, m_.ws.xn, T * H * sizeof(float), kind, stream); e != cudaSuccess)
             return fail(std::string("dense feature hidden: ") + cudaGetErrorString(e));
+        // A single feature row is always kept. The split recurrence and its
+        // convolution history are already complete on the feature stream.
+        if (inline_feature_state(m_, T)) committed_ = 1;
         pend_pos_ = pos;
         pend_T_ = T;
         if (cells_valid_ == pos) cells_valid_ += T;
@@ -211,7 +227,7 @@ model::Result Session::features(const FeatureRows& rows) {
         }
     }
     if (rows.device) {
-        if (cudaEventRecord(m_.pre_out, stream) != cudaSuccess || cudaStreamWaitEvent(caller, m_.pre_out, 0) != cudaSuccess)
+        if (cudaEventRecord(m_.pre_out, stream) != cudaSuccess || cudaStreamWaitEvent(peer, m_.pre_out, 0) != cudaSuccess)
             return fail("could not signal feature outputs");
     } else if (auto e = core::window_sync::host_sync(stream); e != cudaSuccess)
         return fail(std::string("dense feature output: ") + cudaGetErrorString(e));

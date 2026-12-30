@@ -43,7 +43,7 @@ struct DecRecArgs {
     float* y = nullptr;              // optional fp32 output, token t at y + t * h_v * S
     uint16_t* y16 = nullptr;         // optional bf16 output, laid out as y
     float* o = nullptr;              // dec_gdn_rec_split: the raw (pre-norm) output, laid out as y
-    void* yq = nullptr;              // q8_1 of the output, token t at block t * h_v * S / 32
+    void* yq = nullptr;              // q8_1 output (optional for rec_norm), token t at block t * h_v * S / 32
     int C = 0, n_embd = 0, h_k = 0, h_v = 0;
     float eps = 0.0f;
     // Head map (gdn_head_split.hpp): with nk > 0 the launch runs only key heads [k0, k0 + nk) and their value heads,
@@ -56,7 +56,7 @@ struct DecRecArgs {
     // state_out (dec_gdn_rec, nk = 0): the state and conv history after all T rows, laid out as `state` (which is not
     // written) - the commit of all T rows, bitwise, without its pass
     float* state_out = nullptr;
-    // a segmented batch call (dec_gdn_rec_seg_split): a segment of one row writes the state after it back into its
+    // A split recurrence (single window or segment) of one row writes the state after it back into its
     // state (its conv history is left to a conv-only commit) - the commit of that row, bitwise, without its pass
     bool single_in_place = false;
     unsigned long long* stamps = nullptr;   // bench: 10 per-phase timestamps per block
@@ -165,7 +165,7 @@ void gdn_fold_check(const GdnFoldCheck& c, void* stream);
 /// the recurrence kernels compute.  Reads a.x, a.w_alpha, a.w_beta, a.dt, a.ssm_a, a.ab_add only.
 void dec_gdn_gates(const DecRecArgs& a, int n_tok, float* gates, void* stream);
 /// dec_gdn_rec in two launches: the split kernel (conv, gates, recurrence; never reads z) writes the raw output to
-/// a.o, dec_gdn_rec_norm applies the gated RMS norm and writes a.yq (and a.y); the same bits as dec_gdn_rec.  The z
+/// a.o, dec_gdn_rec_norm applies the gated RMS norm and writes any requested outputs; the same bits as dec_gdn_rec.  The z
 /// projection can run beside the split kernel.  At most kRecBlockRows rows.
 void dec_gdn_rec_split(const DecRecArgs& a, int n_tok, void* stream);
 void dec_gdn_rec_norm(const DecRecArgs& a, int n_tok, void* stream);
