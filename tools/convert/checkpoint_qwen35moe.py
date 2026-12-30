@@ -69,6 +69,7 @@ class MoePlan(Q.Plan):
     RULES = MOE_RULES
     V_HEADS = 32
     DENSE = False
+    EXPERT_TYPE = S.NVFP4
 
     def keys(self, ck):
         """Every language-model tensor but the fused experts, the next-token block's (in its own file) after the layers."""
@@ -145,7 +146,7 @@ class MoePlan(Q.Plan):
 
     def _layout(self, layers):
         total = len(layers) * self.n_expert * self.blob
-        rows = [(l, S.NVFP4, S.NVFP4, i * self.n_expert * self.blob, self.blob) for i, l in enumerate(layers)]
+        rows = [(l, self.EXPERT_TYPE, self.EXPERT_TYPE, i * self.n_expert * self.blob, self.blob) for i, l in enumerate(layers)]
         return total, S.nvfp4_layout_text(self.n_expert, total, rows)
 
     def write_sections(self, job, w, pool):

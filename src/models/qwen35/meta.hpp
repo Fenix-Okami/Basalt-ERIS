@@ -12,10 +12,12 @@
 
 namespace basalt::models::qwen35 {
 
-constexpr int kTypeF32 = 0, kTypeQ8_0 = 8, kTypeBf16 = 30, kTypeNvfp4 = 40, kTypeF8 = 44, kTypeNvfp4Planes = 45;
+constexpr int kTypeF32 = 0, kTypeQ8_0 = 8, kTypeBf16 = 30, kTypeNvfp4 = 40, kTypeF8 = 44, kTypeNvfp4Planes = 45, kTypeInt4G128 = 47;
 
 /// Why `<base>.weight`, of tensor type `type` and rows x cols, is not a matrix the dense kernels read; empty when it is.
 inline std::string linear_type_error(const std::string& base, uint32_t type, int64_t rows, int64_t cols) {
+    if (type == kTypeInt4G128)
+        return cols % 256 == 0 ? "" : "qwen35: " + base + ".weight: INT4_G128 needs multiples of 256 columns";
     if (type == kTypeNvfp4)
         return "qwen35: " + base + ".weight is NVFP4 in ggml blocks, from a pack older than NVFP4_PLANES: re-convert the "
                "pack (tools/convert/convert.py --checkpoint, docs/model-file.md)";
@@ -81,6 +83,11 @@ inline dense::Geometry geometry(const GgufFile& g, std::string& err) {
         o.moe_experts = (int) key_u(g, "expert_count");
         o.moe_used = (int) key_u(g, "expert_used_count");
         o.moe_ff = (int) key_u(g, "expert_feed_forward_length");
+        if (const auto* format = key(g, "expert_weight_format")) {
+            if (format->s != "INT4_G128" || o.n_embd != 2048 || o.moe_ff != 512)
+                err = "qwen35moe: unsupported expert format or geometry";
+            else o.moe_type = kTypeInt4G128;
+        }
         o.n_ff = (int) key_u(g, "expert_shared_feed_forward_length");
     } else {
         o.n_ff = (int) key_u(g, "feed_forward_length");

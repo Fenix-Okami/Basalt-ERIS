@@ -143,16 +143,16 @@ xt::Plan plan_of(const TilePlan& p) {
 
 NativeExpertLayout layout_of(const Experts& e) {
     NativeExpertLayout L;
-    const bool mx = e.type == xt::kMxfp8;
-    L.gu_type = L.d_type = L.up_type = mx ? xt::kMxfp8 : xt::kNvfp4;
+    const int chunk = e.type == xt::kMxfp8 ? 132 : e.type == xt::kInt4G128 ? 66 : 72;
+    L.gu_type = L.d_type = L.up_type = e.type;
     L.n_embd = e.hidden;
     L.n_ff = e.ff;
-    L.gu_row = L.up_row = mx ? (size_t) e.hidden / 128 * 132 : (size_t) e.hidden / 64 * 36;
-    L.d_row = mx ? (size_t) e.ff / 128 * 132 : (size_t) e.ff / 64 * 36;
+    L.gu_row = L.up_row = (size_t) e.hidden / 128 * chunk;
+    L.d_row = (size_t) e.ff / 128 * chunk;
     L.up_off = (size_t) e.ff * L.gu_row;
     L.down_off = 2 * L.up_off;
     // NVFP4: expert_scale reads the FP32 tail (moe_ffn.hpp's tail_offset) at bytes - 16; MXFP8 has none
-    L.bytes = L.down_off + (size_t) e.hidden * L.d_row + (mx ? 0 : 16);
+    L.bytes = L.down_off + (size_t) e.hidden * L.d_row + (e.type == xt::kNvfp4 ? 16 : 0);
     return L;
 }
 
@@ -221,17 +221,17 @@ bool compact_sm() {
 }
 #endif
 
-template<class C>
-void mx_gate_up_one(const Experts& e, const TilePlan& p, const uint16_t* xh, uint16_t* h, cudaStream_t s) {
+template<class C, int TY = xt::kMxfp8>
+void gate_up_one(const Experts& e, const TilePlan& p, const uint16_t* xh, uint16_t* h, cudaStream_t s) {
     const int items = xt::max_tiles(p.pairs, e.n_expert, C::TT) * (2 * e.ff / C::ROWS);
-    launch_tile(xt::gate_up_kernel<xt::kMxfp8, kHidden, C, true>, xt::gate_up_kernel<xt::kMxfp8, kHidden, C, false>,
+    launch_tile(xt::gate_up_kernel<TY, kHidden, C, true>, xt::gate_up_kernel<TY, kHidden, C, false>,
                 dim3((unsigned) items), dim3(C::NT), (size_t) C::SMEM, s, plan_of(p), layout_of(e), xh, h);
 }
 
-template<int K, class C>
-void mx_down_one(const Experts& e, const TilePlan& p, const uint16_t* h, float* y, cudaStream_t s) {
+template<int K, class C, int TY = xt::kMxfp8>
+void down_one(const Experts& e, const TilePlan& p, const uint16_t* h, float* y, cudaStream_t s) {
     const int items = xt::max_tiles(p.pairs, e.n_expert, C::TT) * (kHidden / C::ROWS);
-    launch_tile(xt::down_kernel<xt::kMxfp8, K, C, NoFinish, true>, xt::down_kernel<xt::kMxfp8, K, C, NoFinish, false>,
+    launch_tile(xt::down_kernel<TY, K, C, NoFinish, true>, xt::down_kernel<TY, K, C, NoFinish, false>,
                 dim3((unsigned) items), dim3(C::NT), (size_t) C::SMEM, s, plan_of(p), layout_of(e), h, y, NoFinish{}, false);
 }
 
@@ -313,8 +313,9 @@ void nv_gate_up_one(const Experts& e, const TilePlan& p, const uint16_t* xh, uin
 
 void check_shape(const Experts& e, const TilePlan& p, const char* what) {
     if (e.hidden != kHidden || (e.ff != kFf && e.ff != 256) || e.n_expert <= 0 || e.n_expert > xt::kMaxGroups ||
-        p.pairs > kPlanMaxPairs || (e.type != xt::kNvfp4 && e.type != xt::kMxfp8)) {
-        basalt::log::error("basalt", "%s: type %d, hidden %d, width %d, %d experts, %d pairs (built for NVFP4 / MXFP8 %d x %d/256, "
+        p.pairs > kPlanMaxPairs || (e.type != xt::kNvfp4 && e.type != xt::kMxfp8 &&
+                                    !(e.type == xt::kInt4G128 && e.ff == kFf))) {
+        basalt::log::error("basalt", "%s: type %d, hidden %d, width %d, %d experts, %d pairs (built for INT4_G128 2048 x 512 or NVFP4 / MXFP8 %d x %d/256, "
                            "%d experts)", what, e.type, e.hidden, e.ff, e.n_expert, p.pairs, kHidden, kFf, xt::kMaxGroups);
         std::abort();
     }
@@ -326,14 +327,21 @@ void gate_up_tile(const Experts& e, const TilePlan& p, const float* x, int rows,
     if (p.pairs <= 0) return;
     check_shape(e, p, "moe gate_up_tile");
     const cudaStream_t s = (cudaStream_t) stream;
+    if (e.type == xt::kInt4G128) {
+        launch_rows_f16(x, rows, xh, s);
+        using C = xt::Cfg<xt::kInt4G128, kHidden, 8, 64, 3>;
+        gate_up_one<C, xt::kInt4G128>(e, p, xh, h, s);
+        check("moe gate_up_tile");
+        return;
+    }
     if (e.type == xt::kMxfp8) {
         const int words = rows * kHidden / 2;
         launch_pdl(rows_bf16_kernel, dim3((unsigned) ((words + 255) / 256)), dim3(256), 0, s, x, words,
                    reinterpret_cast<uint32_t*>(xh));
-        if (p.pairs < kMxNarrow) mx_gate_up_one<MxNarrow<kHidden>>(e, p, xh, h, s);
-        else if (p.pairs < kMxMid) mx_gate_up_one<MxSmall<kHidden>>(e, p, xh, h, s);
-        else if (p.pairs < kMxWide) mx_gate_up_one<MxMid<kHidden>>(e, p, xh, h, s);
-        else mx_gate_up_one<MxWide<kHidden>>(e, p, xh, h, s);
+        if (p.pairs < kMxNarrow) gate_up_one<MxNarrow<kHidden>>(e, p, xh, h, s);
+        else if (p.pairs < kMxMid) gate_up_one<MxSmall<kHidden>>(e, p, xh, h, s);
+        else if (p.pairs < kMxWide) gate_up_one<MxMid<kHidden>>(e, p, xh, h, s);
+        else gate_up_one<MxWide<kHidden>>(e, p, xh, h, s);
         check("moe gate_up_tile");
         return;
     }
@@ -376,17 +384,23 @@ void down_tile(const Experts& e, const TilePlan& p, const uint16_t* h, float* y,
     if (p.pairs <= 0) return;
     check_shape(e, p, "moe down_tile");
     const cudaStream_t s = (cudaStream_t) stream;
+    if (e.type == xt::kInt4G128) {
+        using C = xt::Cfg<xt::kInt4G128, kFf, 8, 64, 3>;
+        down_one<kFf, C, xt::kInt4G128>(e, p, h, y, s);
+        check("moe down_tile");
+        return;
+    }
     if (e.type == xt::kMxfp8) {
         if (e.ff == 256) {
-            if (p.pairs < kMxNarrow) mx_down_one<256, MxNarrow<256>>(e, p, h, y, s);
-            else if (p.pairs < kMxMid) mx_down_one<256, MxSmall<256>>(e, p, h, y, s);
-            else if (p.pairs < kMxWide) mx_down_one<256, MxMid<256>>(e, p, h, y, s);
-            else mx_down_one<256, MxWide<256>>(e, p, h, y, s);
+            if (p.pairs < kMxNarrow) down_one<256, MxNarrow<256>>(e, p, h, y, s);
+            else if (p.pairs < kMxMid) down_one<256, MxSmall<256>>(e, p, h, y, s);
+            else if (p.pairs < kMxWide) down_one<256, MxMid<256>>(e, p, h, y, s);
+            else down_one<256, MxWide<256>>(e, p, h, y, s);
         } else {
-            if (p.pairs < kMxNarrow) mx_down_one<kFf, MxNarrow<kFf>>(e, p, h, y, s);
-            else if (p.pairs < kMxMid) mx_down_one<kFf, MxSmall<kFf>>(e, p, h, y, s);
-            else if (p.pairs < kMxWide) mx_down_one<kFf, MxMid<kFf>>(e, p, h, y, s);
-            else mx_down_one<kFf, MxWide<kFf>>(e, p, h, y, s);
+            if (p.pairs < kMxNarrow) down_one<kFf, MxNarrow<kFf>>(e, p, h, y, s);
+            else if (p.pairs < kMxMid) down_one<kFf, MxSmall<kFf>>(e, p, h, y, s);
+            else if (p.pairs < kMxWide) down_one<kFf, MxMid<kFf>>(e, p, h, y, s);
+            else down_one<kFf, MxWide<kFf>>(e, p, h, y, s);
         }
         check("moe down_tile");
         return;

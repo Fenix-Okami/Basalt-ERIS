@@ -42,7 +42,7 @@ int main(int argc, char** argv) try {
     for (int i = 0; i < 32; ++i)
         if (g.rope.axis[i] != 0) throw std::runtime_error("expected one-dimensional RoPE");
     const auto* experts = file.find("experts");
-    const auto stride = kernels::moe::blob_bytes(g.n_embd, g.moe_ff);
+    const auto stride = kernels::moe::blob_bytes(g.n_embd, g.moe_ff, g.moe_type);
     if (!experts || experts->bytes != stride * g.moe_experts * g.n_layers || file.find("mtp/experts") ||
         file.find("vision/mmproj") || gg.tensors().size() != 614)
         throw std::runtime_error("unexpected pack sections, expert size or tensor count");

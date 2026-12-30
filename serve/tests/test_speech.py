@@ -105,6 +105,30 @@ class SpeechRouter(test_router.Base):
         self.assertFalse(self.voice.engine.alive())
         self.assertEqual(self.audio()[1], b"audio\n\x00\xff")
 
+    def test_alternate_pack_requires_operator_registration(self):
+        alternate = self.manifest.with_name("second.basalt")
+        alternate.touch()
+        self.args.model = str(alternate)
+        with self.assertRaisesRegex(ValueError, "differs"):
+            speech_config(self.args, [], [])
+        for entry, message in ((alternate.name, "list"), (["absent.basalt"], "missing"), (["worker.py"], "differs")):
+            self.config["additional_packs"] = entry
+            self.manifest.write_text(json.dumps(self.config), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, message):
+                speech_config(self.args, [], [])
+        self.config["additional_packs"] = [alternate.name]
+        self.manifest.write_text(json.dumps(self.config), encoding="utf-8")
+        self.assertEqual(speech_config(self.args, [], [])["speech"]["pack"], str(alternate.resolve()))
+        self.args.model = self.manifest.with_name("worker.py")
+        self.assertEqual(speech_config(self.args, [], [])["speech"]["pack"], str(self.args.model.resolve()))
+        other = self.manifest.parent / "other"
+        other.mkdir()
+        (other / alternate.name).touch()
+        self.config["additional_packs"] = ["other/" + alternate.name]
+        self.manifest.write_text(json.dumps(self.config), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "share the checkpoint"):
+            speech_config(self.args, [], [])
+
     def test_invalid_configuration(self):
         with self.assertRaises(ValueError):
             speech_config(self.args, ["--kv", "fp8"], [])

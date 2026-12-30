@@ -36,8 +36,17 @@ def speech_config(args, own, cli):
         return str(p)
 
     files = {k: path(k, raw.get(k)) for k in ("python", "worker", "pack", "library", "tower", "codec", "bridge")}
-    if Path(args.model).resolve() != Path(files["pack"]):
+    # A shared tokenizer, embedding table, tower and codec can serve multiple backbone quantizations.
+    extra = raw.get("additional_packs", [])
+    if not isinstance(extra, list):
+        raise ValueError("additional_packs must be a list of installed speech packs")
+    packs = [Path(files["pack"]), *(Path(path("pack", value)) for value in extra)]
+    if any(p.parent != packs[0].parent for p in packs[1:]):
+        raise ValueError("additional speech packs must share the checkpoint directory")
+    selected = Path(args.model).resolve()
+    if selected not in packs:
         raise ValueError("speech model differs from the installed runtime pack")
+    files["pack"] = str(selected)
     voices = raw.get("voices", {})
     if not isinstance(voices, dict) or any(not v.strip() or v == "auto" for v in voices):
         raise ValueError("voices must map names to saved voices, with auto reserved")

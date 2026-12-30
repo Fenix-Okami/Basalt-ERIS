@@ -18,8 +18,34 @@ python tools/convert/convert.py --checkpoint drama-3 --dry-run
 python tools/convert/convert.py --checkpoint drama-3 --out Drama-3-Backbone-NVFP4.basalt --workers 8
 ```
 
-The converted file is about 19.8 GiB. Retain the original checkpoint for the codebook decoder,
+The NVFP4 file is about 19.8 GiB. Retain the original checkpoint for the codebook decoder,
 tokenizer and codec. The Qwen MoE loader places all routed experts on one GPU.
+
+### Grouped INT4 checkpoints
+
+The converter also accepts a `fish_omni` checkpoint with `quant_method` set to `drama3-int4`.
+Supply the complete shard set, index, configuration and tokenizer. Use the corresponding
+Fish release for any missing license material. Keep the source model for the speech client.
+
+```sh
+python tools/convert/convert.py --checkpoint drama-3-int4 --dry-run
+python tools/convert/convert.py --checkpoint drama-3-int4 --out Drama-3-Backbone-INT4-G128.basalt --workers 6
+```
+
+This layout stores symmetric offset-8 INT4 codes and an FP16 scale for each consecutive
+128 input channels. Expert matrices have `qweight` and `scales`. The seven attention and
+DeltaNet projection types also need constant `qzeros` of 8 and consecutive `g_idx` groups.
+The converter transposes the packed words, moves each DeltaNet value head with its scales,
+and preserves the codes and scales without rounding.
+
+A type 47 (`INT4_G128`) row holds 66 bytes per group, the 64 code bytes low nibble first
+followed by the little-endian FP16 scale. Each expert is gate, up and down in order, with
+no tail or padding. The pack uses `qwen35moe.expert_weight_format` to select the 1,622,016-byte
+stride. The 10,240 experts take 15.47 GiB and the whole backbone about 17.73 GiB on disk.
+The speech session uses the grouped FP16 tensor-core expert products and BF16 input rows
+for dense INT4 projections. The shared experts, embedding and output head follow the
+standard backbone conversion. Both prompt windows and generation use the decode path.
+Chat, drafting and the chunked chat prefill path do not support this format.
 
 ## Build
 
@@ -44,9 +70,9 @@ The converter dispatches `fish_omni` to `checkpoint_drama3.DramaPlan`, derived f
 stack of 30 Gated DeltaNet layers and 10 full-attention layers. All 32 rotary pairs use the
 sequence position. The router selects 8 of 256 experts per layer alongside the shared expert.
 
-The input uses separate gate, up and down matrices with one FP32 scale per 128 × 128 block
+The original FP8 input uses separate gate, up and down matrices with one FP32 scale per 128 × 128 block
 of FP8 weights. The existing checkpoint reader dequantizes these blocks before the NVFP4
-packer rounds them. The Qwen loader expects a 1,769,616-byte stride per expert including
+packer rounds them. The NVFP4 loader expects a 1,769,616-byte stride per expert including
 scales and padding. NVFP4 describes the stored experts. The pack keeps BF16 embeddings,
 Q8_0 projections and the full 252,288-row FP8 output head with per-row scales.
 
@@ -126,7 +152,10 @@ backbone session and waveform codec. The server has no dependency on their Pytho
    backbone), `library` (backbone shared library), `tower`, `codec` (weights) and `bridge`
    (codec shared library). Relative paths resolve from the manifest directory. Optional fields
    are `cuda` (toolkit directory), `context` (64 to 4096 rows, default 4096) and `voices`
-   (alias to saved voice file). Only install trusted runtimes. Keep machine paths and voices local.
+   (alias to saved voice file). To serve two quantizations with the same embedding table,
+   prompt settings, tower and codec, list the other backbone paths in `additional_packs`
+   in the manifest. Each must be beside `pack` and registered as its own speech model.
+   Confirm the shared weights match before using the same directory. Only install trusted runtimes. Keep machine paths and voices local.
 3. Check `GET /v1/models` for the entry with audio output. It advertises the accepted voice
    names and formats. Send `POST /v1/audio/speech` with its exact `model` alias and a nonempty
    `input`. The optional `voice` defaults to `auto`. The worker accepts `seed`, `max_frames`
@@ -152,7 +181,9 @@ pass the pack path as its argument. CTest uses `BASALT_DRAMA3_PACK` and skips wi
 This host check opens the pack and validates the adapter description, rotary layout, expert
 stride, tensor count and semantic range. It does not start an inference session.
 
-On an idle GPU run `qwen35_drama3_session_test` with the pack path, or set `BASALT_DRAMA3_PACK`
+On an idle GPU, `int4_g128_parity` checks random projections and routed products against
+double-precision CPU references and verifies token positions across window widths.
+For each supported pack run `qwen35_drama3_session_test` with the pack path, or set `BASALT_DRAMA3_PACK`
 and run `ctest --test-dir build-drama3 -R qwen35_drama3 --output-on-failure`. The session test
 checks the first semantic prediction, reset, context bounds, malformed inputs and five cached
 steps against a full token-ID prompt. It checks CUDA buffers on a default and a nonblocking stream.
