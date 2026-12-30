@@ -23,6 +23,9 @@ endif()
 if(BASALT_MODELS STREQUAL "all")
   set(BASALT_MODELS ${BASALT_BUILTIN_MODELS})
   list(REMOVE_ITEM BASALT_MODELS ${BASALT_DEPRECATED_MODELS})
+  if(BASALT_BUILD_DRAMA3)   # the speech backbone is a qwen35moe pack
+    list(APPEND BASALT_MODELS qwen35moe)
+  endif()
 endif()
 
 list(REMOVE_DUPLICATES BASALT_MODELS)
