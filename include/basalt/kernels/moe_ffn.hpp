@@ -69,6 +69,11 @@ void gate_up_tile(const Experts& e, const TilePlan& p, const float* x, int rows,
 void down_tile(const Experts& e, const TilePlan& p, const uint16_t* h, float* y, void* stream);
 
 
+/// One INT4_G128 token, hidden 2048 and width 512. Look up each of top_k's slots directly
+/// in the resident expert table. h and y are in slot order, with the same values as the tile plan.
+void int4_g128_one(const unsigned long long* table, const int32_t* ids, int used, const float* x,
+                   uint16_t* h, float* y, void* stream);
+
 /// The peer tier's tile products: a layer whose layout is NVFP4 or MXFP8 (gate, up and down one type, the SwiGLU as the
 /// layout names it) at a width the launcher is built for takes them in place of native_expert_grouped. The activations
 /// come as rows_xh's f16 (NVFP4) or bf16 (MXFP8) rows at xt::xh_pos; an entry's bits are those of gate_up_tile /

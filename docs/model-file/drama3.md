@@ -42,9 +42,15 @@ A type 47 (`INT4_G128`) row holds 66 bytes per group, the 64 code bytes low nibb
 followed by the little-endian FP16 scale. Each expert is gate, up and down in order, with
 no tail or padding. The pack uses `qwen35moe.expert_weight_format` to select the 1,622,016-byte
 stride. The 10,240 experts take 15.47 GiB and the whole backbone about 17.73 GiB on disk.
-The speech session uses the grouped FP16 tensor-core expert products and BF16 input rows
-for dense INT4 projections. The shared experts, embedding and output head follow the
-standard backbone conversion. Both prompt windows and generation use the decode path.
+The dense INT4 projections use BF16 inputs. For windows divisible by four, each warp shares
+one unpacked weight across four prompt rows. Other sizes use one row per warp. The per-row
+FP32 accumulation order stays the same.
+
+Multi-row windows group the selected experts. A single row goes directly from the router's
+top eight slots to the gate/up and down products. Each warp uses separate tensor-core row
+groups for the four partial sums and adds them in the same order as the grouped product.
+Both paths use FP16 expert activations and FP32 accumulation. The shared experts, embedding
+and output head follow the standard backbone conversion.
 Chat, drafting and the chunked chat prefill path do not support this format.
 
 ## Build
@@ -54,7 +60,7 @@ separate build folder and enable the shared library. The normal build leaves thi
 
 ```sh
 cmake -S . -B build-drama3 -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES=89 -DBASALT_MODELS=qwen35moe -DBASALT_BUILD_DRAMA3=ON -DBUILD_TESTING=ON -DBASALT_PYTHON_ENV=OFF
-cmake --build build-drama3 --parallel 12 --target basalt-drama3 qwen35_drama3_pack_test qwen35_drama3_session_test
+cmake --build build-drama3 --parallel 12 --target basalt-drama3 qwen35_drama3_pack_test qwen35_drama3_session_test int4_g128_parity
 ```
 
 The Ninja build produces `build-drama3/basalt-drama3.dll` on Windows or
@@ -79,7 +85,7 @@ Q8_0 projections and the full 252,288-row FP8 output head with per-row scales.
 The shared library processes prompt rows in causal windows of eight. As in the
 [drama-rs engine](https://github.com/apiplant/drama-rs/blob/3dd8d74dc23c5d361820dbf690a74ae44b9a13d2/src/engine.rs#L361-L380),
 each window passes its attention cache and recurrent state to the next. Basalt uses its existing
-W4A16 expert path, Q8 projections and a fixed FP16 KV cache. Each window returns all normalized
+W4A16 expert path, the pack's projection format and a fixed FP16 KV cache. Each window returns all normalized
 rows. Only the last prompt row enters the FP8 head. Full windows and one-row decode steps replay
 separate CUDA graphs. A final group of two to seven rows runs without retaining another graph.
 
@@ -182,7 +188,10 @@ This host check opens the pack and validates the adapter description, rotary lay
 stride, tensor count and semantic range. It does not start an inference session.
 
 On an idle GPU, `int4_g128_parity` checks random projections and routed products against
-double-precision CPU references and verifies token positions across window widths.
+double-precision CPU references. It checks projection widths from one to sixteen rows and
+compares each direct expert intermediate and output with the grouped calculation. The timings
+replay CUDA graphs with rotating weight buffers. The eight-row expert test uses disjoint
+experts to measure memory traffic. Real prompts can share experts across rows.
 For each supported pack run `qwen35_drama3_session_test` with the pack path, or set `BASALT_DRAMA3_PACK`
 and run `ctest --test-dir build-drama3 -R qwen35_drama3 --output-on-failure`. The session test
 checks the first semantic prediction, reset, context bounds, malformed inputs and five cached
