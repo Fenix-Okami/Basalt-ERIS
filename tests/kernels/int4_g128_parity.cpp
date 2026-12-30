@@ -56,19 +56,34 @@ struct Error {
     }
 };
 
+// Replay the same launch sequence as decode with a rotating weight set larger than L2.
+constexpr int rotations = 32, passes = 10;
 template<class Fn> void bench(const char* name, size_t bytes, Fn run) {
     cudaEvent_t start, end;
     check(cudaEventCreate(&start));
     check(cudaEventCreate(&end));
-    for (int i = 0; i < 10; ++i) run();
-    check(cudaEventRecord(start));
-    for (int i = 0; i < 200; ++i) run();
-    check(cudaEventRecord(end));
+    cudaStream_t stream;
+    check(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking));
+    run(stream, 0);
+    check(cudaStreamSynchronize(stream));
+    cudaGraph_t graph;
+    cudaGraphExec_t exec;
+    check(cudaStreamBeginCapture(stream, cudaStreamCaptureModeThreadLocal));
+    for (int i = 0; i < rotations; ++i) run(stream, i);
+    check(cudaStreamEndCapture(stream, &graph));
+    check(cudaGraphInstantiate(&exec, graph, 0));
+    check(cudaGraphLaunch(exec, stream));
+    check(cudaEventRecord(start, stream));
+    for (int i = 0; i < passes; ++i) check(cudaGraphLaunch(exec, stream));
+    check(cudaEventRecord(end, stream));
     check(cudaEventSynchronize(end));
     float ms;
     check(cudaEventElapsedTime(&ms, start, end));
-    const double us = 1000. * ms / 200;
-    std::printf("%s: %.2f us, %.1f effective GB/s (repeated weights)\n", name, us, bytes / us / 1000.);
+    const double us = 1000. * ms / (rotations * passes);
+    std::printf("%s: %.2f us, %.1f effective GB/s (rotating weights)\n", name, us, bytes / us / 1000.);
+    check(cudaGraphExecDestroy(exec));
+    check(cudaGraphDestroy(graph));
+    check(cudaStreamDestroy(stream));
     check(cudaEventDestroy(start));
     check(cudaEventDestroy(end));
 }
@@ -116,14 +131,23 @@ void dense(int cols, int rows, bool residual) {
         check(cudaMemset(z.p, 0, z.n * 2));
     }
     wg::gemm(c, act.p, T, {}, nullptr);
-    auto batch = y.read();
-    auto bz = z.read();
+    const auto batch = residual ? std::vector<float>{} : y.read();
+    const auto bz = residual ? z.read() : std::vector<uint16_t>{};
+    // Check full prefill windows and every possible short final window against the same rows.
+    for (int n = 2; n < T; ++n) {
+        if (residual) check(cudaMemset(z.p, 0, z.n * sizeof(uint16_t)));
+        else check(cudaMemset(y.p, 0, y.n * sizeof(float)));
+        wg::gemm(c, act.p, n, {}, nullptr);
+        if (residual ? std::memcmp(z.read().data(), bz.data(), n * rows * sizeof(uint16_t))
+                     : std::memcmp(y.read().data(), batch.data(), n * rows * sizeof(float)))
+            throw std::runtime_error("window-dependent projection tail");
+    }
     Error err;
     for (int t = 0; t < T; ++t) {
         if (residual) check(cudaMemset(z.p, 0, rows * 2));
         wg::gemm(c, act.p + (size_t) t * cols, 1, {}, nullptr);
-        auto one = y.read();
-        auto oz = z.read();
+        const auto one = residual ? std::vector<float>{} : y.read();
+        const auto oz = residual ? z.read() : std::vector<uint16_t>{};
         for (int r = 0; r < rows; ++r) {
             const int at = t * rows + r;
             if (residual ? oz[r] != bz[at] : one[r] != batch[at]) throw std::runtime_error("window-dependent projection");
@@ -134,7 +158,30 @@ void dense(int cols, int rows, bool residual) {
         }
     }
     err.report(residual ? "output + BF16" : "qkv", residual ? .004 : 1e-5);
-    bench(residual ? "output" : "qkv", w.size(), [&]{ wg::gemm(c, act.p, 1, {}, nullptr); });
+    if (!residual) {
+        // Head boundaries need not line up with a warp block. Exercise nonzero float residuals
+        // and the full output stride across a three-matrix projection.
+        auto grouped = c;
+        grouped.epi = wg::Epilogue::Add;
+        grouped.n = 3;
+        const int ends[] = {0, rows / 2 - 1, rows - 3, rows};
+        for (int m = 0; m < grouped.n; ++m)
+            grouped.m[m] = {d.p + ends[m] * stride, ends[m + 1] - ends[m], nullptr, y.p + ends[m], rows};
+        std::vector<float> prev(T * rows, 0.125f);
+        check(cudaMemcpy(y.p, prev.data(), prev.size() * sizeof(float), cudaMemcpyHostToDevice));
+        wg::gemm(grouped, act.p, 8, {}, nullptr);
+        for (int i = 0; i < 8 * rows; ++i) prev[i] += batch[i];
+        if (prev != y.read()) throw std::runtime_error("grouped projection add");
+    }
+    Buffer<uint8_t> pool(rotations * w.size());
+    for (int i = 0; i < rotations; ++i)
+        check(cudaMemcpy(pool.p + i * w.size(), d.p, w.size(), cudaMemcpyDeviceToDevice));
+    const auto project = [&](int n, void* st, int i) {
+        c.m[0].w = pool.p + i * w.size();
+        wg::gemm(c, act.p, n, {}, st);
+    };
+    bench(residual ? "output T=1" : "qkv T=1", w.size(), [&](void* st, int i) { project(1, st, i); });
+    bench(residual ? "output T=8" : "qkv T=8", w.size(), [&](void* st, int i) { project(8, st, i); });
 }
 
 void experts() {
@@ -153,16 +200,34 @@ void experts() {
     for (auto& v : host) v = std::normal_distribution<float>{}(rng);
     Buffer<float> x(host), y(pairs * H);
     Buffer<uint16_t> xh(T * H), h(pairs * F);
-    auto run = [&](int t, int n) {
-        k::moe_plan(choices.p + t * K, n, K, E, addresses.p, ptr.p, start.p, groups.p, dst.p, tok.p, nullptr);
+    auto run = [&](int t, int n, void* st = nullptr) {
+        k::moe_plan(choices.p + t * K, n, K, E, addresses.p, ptr.p, start.p, groups.p, dst.p, tok.p, st);
         const moe::TilePlan plan{ptr.p, start.p, groups.p, dst.p, tok.p, n * K};
-        moe::gate_up_tile(ex, plan, x.p + t * H, n, xh.p, h.p, nullptr);
-        moe::down_tile(ex, plan, h.p, y.p, nullptr);
+        moe::gate_up_tile(ex, plan, x.p + t * H, n, xh.p, h.p, st);
+        moe::down_tile(ex, plan, h.p, y.p, st);
+    };
+    auto direct = [&](int t, void* st = nullptr) {
+        moe::int4_g128_one(addresses.p, choices.p + t * K, K, x.p + t * H, h.p, y.p, st);
     };
     run(0, T);
     const auto batch = y.read();
+    const auto batch_mid = h.read();
+    const auto batch_dst = dst.read();
+    std::vector<int> entry(pairs);
+    for (int i = 0; i < pairs; ++i) entry.at(batch_dst[i]) = i;
     Error ge, de;
     for (int t = 0; t < T; ++t) {
+        check(cudaMemset(y.p, 0, K * H * sizeof(float)));
+        check(cudaMemset(h.p, 0, K * F * sizeof(uint16_t)));
+        direct(t);
+        const auto direct_mid = h.read();
+        for (int k = 0; k < K; ++k) {
+            const int at = entry[t * K + k] * F;
+            if (std::memcmp(direct_mid.data() + k * F, batch_mid.data() + at, F * sizeof(uint16_t)))
+                throw std::runtime_error("direct gate/up mismatch");
+        }
+        if (std::memcmp(y.read().data(), batch.data() + t * K * H, K * H * sizeof(float)))
+            throw std::runtime_error("direct expert mismatch");
         run(t, 1);
         const auto one = y.read();
         if (!std::equal(one.begin(), one.begin() + K * H, batch.begin() + t * K * H))
@@ -186,7 +251,19 @@ void experts() {
     }
     ge.report("gate/up + FP16", .001);
     de.report("down", .0001);
-    bench("routed FFN", K * blob, [&]{ run(0, 1); });
+    // Give consecutive calls disjoint sets of eight experts, keeping the grouped control.
+    Buffer<uint8_t> pool(T * w.size());
+    for (int i = 0; i < T; ++i)
+        check(cudaMemcpy(pool.p + i * w.size(), d.p, w.size(), cudaMemcpyDeviceToDevice));
+    for (int i = 0; i < pairs; ++i) {
+        table[i] = (uintptr_t) (pool.p + i * blob);
+        ids[i] = i;
+    }
+    check(cudaMemcpy(choices.p, ids.data(), ids.size() * sizeof(int32_t), cudaMemcpyHostToDevice));
+    check(cudaMemcpy(addresses.p, table.data(), table.size() * sizeof(unsigned long long), cudaMemcpyHostToDevice));
+    bench("direct FFN T=1", K * blob, [&](void* st, int i) { direct(i % T, st); });
+    bench("routed FFN T=1", K * blob, [&](void* st, int i) { run(i % T, 1, st); });
+    bench("routed FFN T=8", 8 * K * blob, [&](void* st, int i) { run(8 * (i % 2), 8, st); });
 }
 }  // namespace
 

@@ -48,8 +48,9 @@ __device__ __forceinline__ float warp_sum(float v) {
     for (int o = 16; o > 0; o >>= 1) v += __shfl_xor_sync(0xffffffffu, v, o);
     return v;
 }
-// One warp per output row. Two consecutive 128-channel groups occupy a warp. The same
-// reduction serves one decode token and each token of a prompt window.
+// One warp per output row. Two 128-channel groups occupy a warp. Reuse each
+// packed word and scale across prompt rows without changing any dot's FMA order.
+template<int Tokens>
 __device__ __forceinline__ void int4_product(const Call& c, const uint16_t* act, int row, int t, int lane) {
     int m = 0;
     while (row >= c.m[m].rows) {
@@ -60,37 +61,48 @@ __device__ __forceinline__ void int4_product(const Call& c, const uint16_t* act,
     const int K = (int) c.K;
     const uint16_t* w = reinterpret_cast<const uint16_t*>(a.w) + (size_t) row * (K / 128) * 33;
     const uint4* x = reinterpret_cast<const uint4*>(act + (size_t) t * K);
-    float acc = 0.0f;
-#pragma unroll 4
+    float acc[Tokens] = {};
+#pragma unroll (Tokens == 1 ? 4 : 2)
     for (int k = 0; k < K / 256; ++k) {
         const uint16_t* chunk = w + (2 * k + (lane >> 4)) * 33;
         const uint16_t* pair = chunk + 2 * (lane & 15);
         const uint32_t word = pair[0] | ((uint32_t) pair[1] << 16);
         const float scale = __half2float(__ushort_as_half(chunk[32]));
-        const uint4 xx = x[k * 32 + lane];
-        const auto* v = reinterpret_cast<const __nv_bfloat16*>(&xx);
-        float sum = 0.0f;
+        uint4 xx[Tokens];
+#pragma unroll
+        for (int i = 0; i < Tokens; ++i) xx[i] = x[i * (K / 8) + k * 32 + lane];
+        float sum[Tokens] = {};
 #pragma unroll
         for (int j = 0; j < 8; ++j) {
             const int q = (int) ((word >> (4 * j)) & 15u) - 8;
-            sum = fmaf((float) q, __bfloat162float(v[j]), sum);
+#pragma unroll
+            for (int i = 0; i < Tokens; ++i) {
+                const auto* v = reinterpret_cast<const __nv_bfloat16*>(&xx[i]);
+                sum[i] = fmaf((float) q, __bfloat162float(v[j]), sum[i]);
+            }
         }
-        acc = fmaf(sum, scale, acc);
+#pragma unroll
+        for (int i = 0; i < Tokens; ++i) acc[i] = fmaf(sum[i], scale, acc[i]);
     }
-    acc = warp_sum(acc);
+#pragma unroll
+    for (int i = 0; i < Tokens; ++i) acc[i] = warp_sum(acc[i]);
     if (lane != 0) return;
-    const int64_t at = t * a.ld_y + row;
-    if (c.epi == Epilogue::AddBf16) {
-        const float old = __bfloat162float(__ushort_as_bfloat16(a.y16[at]));
-        a.y16[at] = __bfloat16_as_ushort(__float2bfloat16_rn(old + acc));
-    } else if (c.epi == Epilogue::Add) a.y[at] += acc;
-    else a.y[at] = acc;
+#pragma unroll
+    for (int i = 0; i < Tokens; ++i) {
+        const int64_t at = (t + i) * a.ld_y + row;
+        if (c.epi == Epilogue::AddBf16) {
+            const float old = __bfloat162float(__ushort_as_bfloat16(a.y16[at]));
+            a.y16[at] = __bfloat16_as_ushort(__float2bfloat16_rn(old + acc[i]));
+        } else if (c.epi == Epilogue::Add) a.y[at] += acc[i];
+        else a.y[at] = acc[i];
+    }
 }
 
+template<int Tokens>
 __global__ void int4_kernel(Call c, const uint16_t* act) {
     pdl_wait();
     pdl_launch_dependents();
-    int4_product(c, act, (blockIdx.x * blockDim.x + threadIdx.x) >> 5, blockIdx.y, threadIdx.x & 31);
+    int4_product<Tokens>(c, act, (blockIdx.x * blockDim.x + threadIdx.x) >> 5, blockIdx.y * Tokens, threadIdx.x & 31);
 }
 
 void int4_gemm(const Call& c, const void* act, int T, void* stream) {
@@ -104,8 +116,12 @@ void int4_gemm(const Call& c, const void* act, int T, void* stream) {
             refuse("invalid INT4_G128 matrix", c);
         rows += (int) a.rows;
     }
-    launch_pdl(int4_kernel, dim3((rows + 3) / 4, T), dim3(128), 0, (cudaStream_t) stream, c,
-               static_cast<const uint16_t*>(act));
+    const auto* x = static_cast<const uint16_t*>(act);
+    const int blocks = (rows + 3) / 4;
+    if (T % 4 == 0)
+        launch_pdl(int4_kernel<4>, dim3(blocks, T / 4), dim3(128), 0, (cudaStream_t) stream, c, x);
+    else
+        launch_pdl(int4_kernel<1>, dim3(blocks, T), dim3(128), 0, (cudaStream_t) stream, c, x);
     check("window gemm: INT4_G128");
 }
 
