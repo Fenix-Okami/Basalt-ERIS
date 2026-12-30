@@ -192,7 +192,7 @@ def replica_configs(cfg: dict) -> list[dict]:
 def plan_of(a, file_engine: list[str], cli_engine: list[str]):
     """The engine's gpu plan for a model (see model_plan), or the ValueError it gave; None for a model with no engine to
     ask. It runs the engine, so the models' plans are asked for at once."""
-    if not pack_model(a) or a.mock_engine:
+    if not pack_model(a) or a.mock_engine or getattr(a, "speech", False):
         return None
     try:
         if gpu_text(a.gpu_mode) == "pool":
@@ -231,6 +231,12 @@ def print_gpu_plan(settings) -> int:
 def check_model(a, file_engine: list[str], cli_engine: list[str], used_argv: list[str], known, plan) -> dict:
     """What one configured model's file and flags imply, by the engine's own rules and without loading anything: its
     `plan` (plan_of) is the engine's answer. ModelError for what keeps the model from starting."""
+    if getattr(a, "speech", False):
+        from serve.engine.speech import speech_config
+        try:
+            return speech_config(a, file_engine, cli_engine)
+        except (OSError, ValueError, KeyError) as exc:
+            raise ModelError(f"{a.model}: {exc}") from None
     cfg = {}                                            # what the model file implies
     lines = cfg["start_lines"] = []                     # printed with the model's other lines once all are checked
     pack = pack_model(a)
@@ -377,6 +383,9 @@ def build_model(a, cfg: dict, logs, multi: bool, known) -> Service:
     """The Service of one checked model, unloaded. With several models a numbered vision sidecar waits for its model's
     turn too."""
     from serve.engine import modelfile
+    if "speech" in cfg:
+        from serve.service_speech import SpeechService
+        return SpeechService(a, cfg, logs)
     files = cfg.get("tokenizer")
     if files is None:                                   # the mock engine: a directory, or the byte tokenizer without one
         tdir = Path(a.tokenizer)

@@ -38,6 +38,7 @@ from serve.api.openapi import docs_page, spec as openapi_spec
 # Routes that answer only a POST. A GET on one is a client that probed the address (a connectivity check from an
 # editor or an HTTP tool) rather than a path that does not exist, so it is told the method, not "not found" (#1220).
 POST_ONLY_PATHS = frozenset({
+    "/v1/audio/speech",
     "/v1/chat/completions", "/v1/completions", "/v1/messages", "/v1/messages/count_tokens", "/v1/responses",
     "/tokenize", "/detokenize", "/api/v1/generate", "/api/extra/generate/stream", "/api/extra/tokencount",
 })
@@ -56,6 +57,8 @@ NOT_IMPLEMENTED_FAMILIES = (
 def unimplemented_family(path: str) -> str | None:
     """The OpenAI family `path` belongs to that this server does not implement, or None.  Segment-wise: `/v1/files`
     answers for `/v1/files/file-1/content` and not for `/v1/filestore`."""
+    if path == "/v1/audio/speech":
+        return None
     return next((f for f in NOT_IMPLEMENTED_FAMILIES if path == f or path.startswith(f + "/")), None)
 # The model's routes outside /v1/: like /v1/*, a foreign page's POST to one is refused when the server has no API key
 MODEL_PATHS = frozenset({
@@ -797,7 +800,7 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                     "/api/extra/generate/stream", "/api/extra/tokencount")
                 router.await_model(requested)                # a model still being registered is waited for, bounded
                 self.svc = router.shown() if raw_model_optional else router.service_for(requested)
-                if self.svc is None and not router.multi and isinstance(requested, str) and requested.strip():
+                if self.svc is None and path != "/v1/audio/speech" and not router.multi and isinstance(requested, str) and requested.strip():
                     # One model loaded: the name cannot route anywhere else, so an unknown one is still served by it,
                     # as Strata and llama.cpp's single-model servers do (#456). The reply names the served model, never
                     # the requested one (below). A missing or blank name stays a 404: a conversation must name its model.
@@ -805,6 +808,11 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                 if self.svc is None:
                     self._unknown_model(path, requested)
                     return
+                if path == "/v1/audio/speech":
+                    from serve.service_speech import speech_response
+                    return speech_response(self, req)
+                if hasattr(self.svc, "synthesize") and (path in POST_ONLY_PATHS or path in MODEL_PATHS):
+                    raise ValueError("this model accepts POST /v1/audio/speech")
                 if path in ("/v1/chat/completions", "/v1/messages", "/v1/responses"):
                     self.svc.monitor.begin(path, req)
                 self.svc.request_ctx.path = path

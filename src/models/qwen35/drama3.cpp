@@ -1,6 +1,7 @@
 // The Drama 3 semantic-token and embedding boundary. Audio modules live in the caller.
 #include "basalt/models/qwen35/drama3.h"
 #include "basalt/artifact/gguf_reader.hpp"
+#include "basalt/core/checkpoint_transfer.hpp"
 #include "basalt/core/cuda_cc.hpp"
 #include "basalt/core/model_file.hpp"
 #include "basalt/core/on_device.hpp"
@@ -10,8 +11,10 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <memory>
 #include <stdexcept>
+#include <vector>
 
 namespace {
 constexpr int kHidden = 2048, kVocab = 252288, kEos = 248046, kStart = 248099, kCodes = 4096;
@@ -72,6 +75,10 @@ void check_cuda_io(int device, void* stream, const float* rows, float* hidden, f
 struct Drama3Session {
     basalt::model::Started started;
     int device = 0, context = 0, pos = 0;
+    // The fixed KV cache is append-only beyond this prefix. Only the recurrent state
+    // and hidden rows need a snapshot. Keep them in system RAM on a full card.
+    std::vector<float> prefix_rows, prefix_hidden;
+    std::vector<uint8_t> checkpoint;
 };
 
 extern "C" const char* drama3_error(void) { return last_error; }
@@ -142,6 +149,7 @@ int forward(Drama3Session* h, const int32_t* ids, const float* rows, int n, bool
         batch.logits[1] = {kStart - kFirst, kCodes, scores + 1};
         batch.device = device;
         batch.stream = stream;
+        if (reset) h->prefix_rows.clear();
         h->pos = 0;  // a failed forward requires a fresh prefill
         check(basalt::dense::decode_features(*h->started.sessions.front(), batch));
         if (!device) {
@@ -168,6 +176,52 @@ extern "C" int drama3_prefill_embeddings_cuda(Drama3Session* h, const float* row
 }
 extern "C" int drama3_step_cuda(Drama3Session* h, const float* row, float* hidden, float* scores, void* stream) {
     return forward(h, nullptr, row, 1, false, hidden, scores, true, stream);
+}
+extern "C" int drama3_prefill_cached_cuda(Drama3Session* h, const float* rows, int n, int prefix,
+                                          float* hidden, float* scores, void* stream, int* reused) {
+    return checked([&] {
+        require(h && reused && prefix > 0 && prefix < n && n <= h->context, "invalid prefix or context");
+        const basalt::core::OnDevice on(h->device);
+        check_device(h->device);
+        check_cuda_io(h->device, stream, rows, hidden, scores);
+        const auto caller = static_cast<cudaStream_t>(stream);
+        const auto copy = [&](void* dst, const void* src, size_t bytes, cudaMemcpyKind kind) {
+            require(cudaMemcpyAsync(dst, src, bytes, kind, caller) == cudaSuccess &&
+                    cudaStreamSynchronize(caller) == cudaSuccess, "prefix transfer failed");
+        };
+        const size_t count = (size_t) prefix * kHidden, bytes = count * sizeof(float);
+        std::vector<float> key(count);
+        copy(key.data(), rows, bytes, cudaMemcpyDeviceToHost);
+        const bool hit = h->prefix_rows.size() == count && !std::memcmp(key.data(), h->prefix_rows.data(), bytes);
+        *reused = 0;
+        h->prefix_rows.clear();
+        h->pos = 0;
+        auto& session = *h->started.sessions.front();
+        basalt::core::RunningState state;
+        std::string err;
+        if (hit) {
+            check(session.running_state(prefix, false, state));
+            require(h->checkpoint.size() == state.bytes(), "prefix state size changed");
+            if (!basalt::core::running_copy_in(state, h->checkpoint.data(), err)) throw std::runtime_error(err);
+            check(session.running_restored(prefix, h->checkpoint.data()));
+            copy(hidden, h->prefix_hidden.data(), bytes, cudaMemcpyHostToDevice);
+            h->pos = prefix;
+        } else {
+            if (forward(h, nullptr, rows, prefix, true, hidden, scores, true, stream))
+                throw std::runtime_error(last_error);
+            check(session.running_state(prefix, true, state));
+            h->checkpoint.resize(state.bytes());
+            std::copy(state.head.begin(), state.head.end(), h->checkpoint.begin());
+            if (!basalt::core::running_copy_out(state, h->checkpoint.data(), err)) throw std::runtime_error(err);
+            h->prefix_hidden.resize(count);
+            copy(h->prefix_hidden.data(), hidden, bytes, cudaMemcpyDeviceToHost);
+        }
+        if (forward(h, nullptr, rows + count, n - prefix, false, hidden + count, scores, true, stream))
+            throw std::runtime_error(last_error);
+        require(cudaStreamSynchronize(caller) == cudaSuccess, "prefix continuation failed");
+        h->prefix_rows = std::move(key);
+        *reused = hit ? prefix : 0;
+    });
 }
 extern "C" void drama3_close(Drama3Session* h) {
     if (!h) return;

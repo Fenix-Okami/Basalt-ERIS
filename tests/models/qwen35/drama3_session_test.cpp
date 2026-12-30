@@ -82,6 +82,23 @@ void cuda_rows(Drama3Session* h, const std::vector<float>& rows, const std::vect
     gpu(cudaMemcpyAsync(actual.data(), scores, sizeof actual, cudaMemcpyDeviceToHost, stream));
     gpu(cudaStreamSynchronize(stream));
     if (hidden != cached || logits != actual) throw std::runtime_error("CUDA feedback differs from the token prompt");
+    int reused = -1;
+    if (!drama3_prefill_cached_cuda(h, b.p, n, n, out, scores, stream, &reused))
+        throw std::runtime_error("accepted a prefix without a suffix");
+    for (int expect : {0, 8, 8}) {
+        gpu(cudaMemsetAsync(out, 0, bytes + sizeof logits, stream));
+        check(drama3_prefill_cached_cuda(h, b.p, n, 8, out, scores, stream, &reused));
+        gpu(cudaMemcpy(cached.data(), out, bytes, cudaMemcpyDeviceToHost));
+        gpu(cudaMemcpy(actual.data(), scores, sizeof actual, cudaMemcpyDeviceToHost));
+        if (reused != expect || cached != hidden || actual != logits)
+            throw std::runtime_error("prefix restore changed hidden rows or scores");
+    }
+    gpu(cudaMemcpyAsync(b.p, rows.data() + width, width * sizeof(float), cudaMemcpyHostToDevice, stream));
+    check(drama3_prefill_cached_cuda(h, b.p, n, 8, out, scores, stream, &reused));
+    if (reused) throw std::runtime_error("changed prefix got a stale checkpoint");
+    check(drama3_prefill_embeddings_cuda(h, b.p, n, out, scores, stream));
+    check(drama3_prefill_cached_cuda(h, b.p, n, 8, out, scores, stream, &reused));
+    if (reused) throw std::runtime_error("fresh prefill did not invalidate the checkpoint");
 }
 
 std::vector<float> embeddings(const char* path) {

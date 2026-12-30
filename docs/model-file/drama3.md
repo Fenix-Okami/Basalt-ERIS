@@ -2,7 +2,7 @@
 
 The experimental `basalt-drama3` shared library runs the Fish Audio Drama 3 language backbone
 and semantic output head on one GPU. A calling application supplies Fish's tokenizer, codebook
-decoder and waveform codec. Keep the backbone pack out of the chat catalog and community benchmarks.
+decoder and waveform codec. Register this pack as speech only. Keep it out of community chat benchmarks.
 The shape lookup in `src/models/registry_table.cpp` identifies these dimensions as Qwen3.6-35B-A3B.
 The pack's own `fish_omni.backbone_only` flag distinguishes it.
 
@@ -98,6 +98,51 @@ An external codebook graph can replay between calls on the same stream.
 The caller decodes the sequence of audio codes into a waveform. The library does not load the
 audio modules, run a server, or start a text drafter. See [Fish's model](https://github.com/fishaudio/fish-speech/blob/0f8a12e8a651062fdee9c33a894bdccd3a8513f1/fish_speech/models/text2semantic/fish_omni/model.py)
 for feedback composition.
+
+### Reusing a reference
+
+For a series with a saved voice, call `drama3_prefill_cached_cuda` with the complete prompt,
+the length of its fixed reference prefix and a host pointer to an integer for the reused row count.
+End the prefix at a multiple of eight within the reference, leaving at least one suffix row.
+This keeps the same causal window boundaries as a full prefill. The call synchronizes before
+returning. Continue with `drama3_step_cuda` as usual.
+
+One session retains a single reference. It compares the complete embedded prefix byte for byte,
+keeps its attention rows in the fixed device cache, and checkpoints the recurrent state and
+hidden rows in host memory. The suffix and all output frames run again. A different prefix
+replaces the checkpoint. A regular prefill invalidates it. Unloading frees it.
+
+## Serve alongside chat
+
+Build the shared library above and install a compatible speech worker separately. Basalt manages
+the worker's lifetime, queue and GPU admission. The worker owns the tokenizer, speech tower,
+backbone session and waveform codec. The server has no dependency on their Python packages.
+
+1. Add the backbone as a model entry with its own alias and `speech` set to true in the
+   [v2 configuration](../configuration/index.md). Select GPU 0. Omit chat engine flags on that
+   entry. Use a lazy server with `max-loaded-models` set to one to share the device with chat.
+2. Place the operator-owned `basalt-speech.json` beside the engine executable. The required file
+   paths are `python` (worker interpreter), `worker` (speech entry point), `pack` (the same
+   backbone), `library` (backbone shared library), `tower`, `codec` (weights) and `bridge`
+   (codec shared library). Relative paths resolve from the manifest directory. Optional fields
+   are `cuda` (toolkit directory), `context` (64 to 4096 rows, default 4096) and `voices`
+   (alias to saved voice file). Only install trusted runtimes. Keep machine paths and voices local.
+3. Check `GET /v1/models` for the entry with audio output. It advertises the accepted voice
+   names and formats. Send `POST /v1/audio/speech` with its exact `model` alias and a nonempty
+   `input`. The optional `voice` defaults to `auto`. The worker accepts `seed`, `max_frames`
+   and `response_format`. Only normal speed is supported.
+4. MP3 and WAV return the finished file, sample rate, seed, frame count and stop reason.
+   Check `X-Audio-End` for `length` on a truncated take. PCM streams mono signed 16-bit
+   little-endian samples at 44,100 Hz and ends when the connection closes. The most recent
+   speech timings appear under `speech.last` in `GET /v1/status` while speech is selected.
+5. Send a normal chat request naming a language model to swap. Use `POST /v1/unload` with
+   the speech alias to release the device or set an idle timeout. A cancelled stream retires
+   the worker to prevent pending bytes from reaching a later request.
+
+The worker reads newline-delimited JSON on stdin. It answers the initial `load` object with
+`{"ready":1}`. Each reply is one JSON line followed by exactly `size` bytes (zero by default).
+PCM uses `chunk` messages before a final `done` with `stats`. Encoded audio travels with
+`done`. A rejected input has `error` set to `input`. EOF releases the worker.
 
 ## Validate
 

@@ -105,6 +105,11 @@ def _schemas() -> dict:
             "logprobs": {"type": "boolean"}, "top_logprobs": {"type": "integer", "maximum": 20},
             "grammar": {"type": "string"}, "grammar_schema": {"type": "object"}},
             "required": ["prompt"], "additionalProperties": True},
+        "SpeechRequest": {"type": "object", "required": ["model", "input"], "properties": {
+            "model": {"type": "string"}, "input": {"type": "string", "minLength": 1, "maxLength": 8192},
+            "voice": {"type": "string", "default": "auto"}, "seed": {"type": "integer", "minimum": 0},
+            "max_frames": {"type": "integer", "minimum": 1}, "speed": {"type": "number", "enum": [1]},
+            "response_format": {"type": "string", "enum": ["mp3", "wav", "pcm"], "default": "mp3"}}},
         "ChatRequest": {"type": "object", "properties": {
             "model": {"type": "string", "description": "the loaded model's alias; one model loaded: any name"},
             "messages": {"type": "array", "items": _ref("ChatMessage")},
@@ -280,6 +285,12 @@ def _paths() -> dict:
         return out
 
     return {
+        "/v1/audio/speech": {"post": post(
+            "Audio", "createSpeech", "synthesize speech with a configured audio model", "SpeechRequest",
+            {"responses": {"200": {"description": "Mono MP3, WAV or streamed signed little-endian PCM16 at 44100 Hz",
+                                   "content": {mime: {"schema": {"type": "string", "format": "binary"}}
+                                               for mime in ("audio/mpeg", "audio/wav", "application/octet-stream")}},
+                           "400": _err(), "401": _err(), "404": _err(), "503": _err()}})},
         "/v1/chat/completions": {"post": post(
             "Chat", "createChatCompletion", "one answer, streamed or not", "ChatRequest",
             {"responses": {"200": {"description": "the completion, or `text/event-stream` chunks under `stream`",
