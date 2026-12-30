@@ -1,12 +1,14 @@
 # Mistral 5 Nano at 256K on ERIS
 
-**Use [the ERIS profile](configuration/eris-mistral5.json)** with Mistral 5 Nano Preview MXFP4. It runs one request on GPU 0 with FP8 KV, dynamic vision and `spec: 4`. The engine can propose up to three tokens after the anchor. Leave the worker count, affinity, expert placement and VRAM reserve automatic. ERIS selected 15 CPU workers plus the coordinator and a 512 MiB reserve. All routed experts remain enabled.
+**Use [the ERIS profile](configuration/eris-mistral5.json)** with Mistral 5 Nano Preview MXFP4. It runs one request on GPU 0 with FP8 KV, dynamic vision and `spec: 4`. The engine can propose up to three tokens after the anchor. Leave the worker count, affinity, expert placement and VRAM reserve automatic. Single-card pinned-RAM runs now adapt the MTP draft layer's VRAM slots via [adaptive layer-28 LRU](eris-mtp.md) without changing target layers `0..27`. ERIS selected 15 CPU workers plus the coordinator and a 512 MiB reserve. All routed experts remain enabled.
 
 For a new installation, place the example beside the pack or update its model path. Paths resolve relative to the configuration file. For an existing installation, copy just the model entry and keep the server settings.
 
 The choice covers interactive text, structured output and edits to long conversations. It retains the [validated INT8 prompt operations](precision/mistral5.md#int8-prompt-products-on-ada) and [131,072-token checkpoint](eris.md#live-server-results). INT8 prompt arithmetic and the FP8 attention cache are independent. The two INT8 **KV** trials used different builds and lacked a paired quality check.
 
 ## Built-in benchmark
+
+These measurements predate [adaptive layer-28 draft LRU](eris-mtp.md). See the [paired S-A-A-S and tight-VRAM tests](eris-mtp.md#standard-256k-s-a-a-s) for direct comparisons on the current engine.
 
 All local figures here used [ERIS](eris.md#test-machine) with one RTX 4090 at **450 W**. The 262,144-token limit is capacity. Conversation, JSON and prose started with 39, 97 and 22 tokens respectively. Their columns show generated tokens/s. Prefill counts fresh input tokens/s.
 

@@ -766,12 +766,14 @@ void ExpertTier::issue_after(int layer, cudaEvent_t ev) {
     if (far) {
         // A peer refill waiting for this merge can block the doorbell's input copy on the same copy engine.
         // Wait on the host so the peer can finish the visits the merge needs.
-        if (const cudaError_t ce = cudaEventSynchronize(ev); ce != cudaSuccess) {
-            basalt::log::error(s_.area.c_str(), "tier peer merge layer %d sync: %s", layer, cudaGetErrorString(ce));
-            tier_failed_ = true;
-            return;
+        if (ev) {
+            if (const cudaError_t ce = cudaEventSynchronize(ev); ce != cudaSuccess) {
+                basalt::log::error(s_.area.c_str(), "tier peer merge layer %d sync: %s", layer, cudaGetErrorString(ce));
+                tier_failed_ = true;
+                return;
+            }
         }
-    } else {
+    } else if (ev) {
         cudaStreamWaitEvent(copy_stream_, ev, 0);
         cudaStreamWaitEvent(out_stream_, ev, 0);
     }

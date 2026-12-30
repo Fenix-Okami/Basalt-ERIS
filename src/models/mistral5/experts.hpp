@@ -46,6 +46,12 @@ public:
 
     /// The off-card tier's choice log doubles as the window router's output, rows * k IDs per layer.
     int32_t* choices(int l, int rows) const;
+    /// Device buffer (k IDs) for solo MTP draft step `step`'s routed expert IDs (null when draft learning is off).
+    int32_t* draft_choices(int step) const;
+    /// At a solo draft chain's end (before its sync): queues the async D2H copy of `steps * k` draft expert IDs.
+    void end_draft(int steps, cudaStream_t stream);
+    /// Once the solo draft chain has synced: marks `steps` draft rows ready for the next issue_copies().
+    void finish_draft(int steps);
 
     /// Before a window: the copies the one before carried land and the tables are written again (on `stream`) when the
     /// placement moved. A draft with its own unchanged layer can run while the copies finish. The doorbell's

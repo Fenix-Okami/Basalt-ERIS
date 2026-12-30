@@ -343,10 +343,13 @@ public:
     /// go out whole and land.
     void mark_gap(cudaStream_t main);
     void pump(int layer, int pieces);
-    /// `layer`'s queued copies (promotions, second card moves) go out whole once `ev` (an event of any card) is reached:
-    /// a model whose windows read the places from tables of their own, which keep the experts where they were until
-    /// the copies land, issues them behind the layer's experts in the next window and lands them (settle) after it.
+    /// `layer`'s queued copies (promotions, second card moves) go out whole once `ev` (an event of any card, or null
+    /// for no wait) is reached: a model whose windows read the places from tables of their own, which keep the experts
+    /// where they were until the copies land, issues them behind the layer's experts in the next window and lands them
+    /// (settle / land_layer) after it.
     void issue_after(int layer, cudaEvent_t ev);
+    /// Lands queued and in-flight copies for `layer` alone without waiting on other layers' promotions.
+    void land_layer(int layer) { land(layer); }
     static constexpr int kAllPieces = 1 << 20;
     /// Starts the bus copy of the pinned misses of `lk` beyond the CPU's half (core::policy::bus_count) into the VRAM tier; those
     /// experts get a device blob in `lk`, marked `fetched`, so the GPU computes them while the CPU does the rest. With a

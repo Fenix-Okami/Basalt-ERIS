@@ -174,6 +174,10 @@ void Session::draft_chain(int n, int64_t keys) {
         {
             const StreamSwap side(stream_, side_);
             moe_start(w, mt.moe, w.xr, 1, ring);   // wait for RAM experts only on the first draft step
+            if (int32_t* dst = m_.experts()->draft_choices(j)) {
+                const int32_t* src = m_.experts()->off_card() && ring ? m_.experts()->choices(mt.moe.layer, 1) : w.ids;
+                cudaMemcpyAsync(dst, src, (size_t) g_.n_used * sizeof(int32_t), cudaMemcpyDeviceToDevice, stream_);
+            }
         }
         cudaEventRecord(join_ev_, side_);
         bk::rms_norm_rows(ds_.x, mt.attn_norm, 1, E, eps, w.xa, stream_);
@@ -244,6 +248,7 @@ model::Result Session::draft_begin(int32_t anchor, int64_t pos, int n) {
     }
     cudaMemcpyAsync(ds_.io_h + kMaxDrafts + 1, ds_.io + kMaxDrafts + 1, (size_t) n * 4, cudaMemcpyDeviceToHost, stream_);
     cudaMemcpyAsync(ds_.lp_h, ds_.lp, (size_t) n * bk::kLogprobStride * 4, cudaMemcpyDeviceToHost, stream_);
+    m_.experts()->end_draft(n, stream_);
     ds_.pending = n;
     return {};
 }
@@ -256,6 +261,7 @@ model::Result Session::draft_end(int32_t* ids, float* conf, int max_n, int& n, c
     if (cudaStreamSynchronize(stream_) != cudaSuccess) return {model::Status::Error, "mistral5: the drafter failed"};
     std::string err;
     if (m_.experts()->failed(err)) return {model::Status::Error, "mistral5: the drafter: " + err};
+    m_.experts()->finish_draft(ds_.pending);
     n = std::min(ds_.pending, max_n);
     for (int i = 0; i < n; ++i) {
         ids[i] = ds_.io_h[kMaxDrafts + 1 + i];

@@ -4,6 +4,8 @@
 
 This fork targets interactive use of one Ada GPU on a shared Windows desktop. The first priority is reducing the time to an answer on real work, including edits to long conversations. The same change can help one model and hurt another. Kernel changes are scoped to the model that was tested.
 
+The [adaptive MTP draft study](eris-mtp.md) covers runtime layer-28 draft LRU placement. The historical measurements below use the allocations described in each experiment.
+
 ## Test machine
 
 | Component | ERIS |
