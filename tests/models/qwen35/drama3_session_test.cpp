@@ -3,6 +3,7 @@
 #include "basalt/core/model_file.hpp"
 #include "basalt/models/qwen35/drama3.h"
 #include <cuda_runtime.h>
+#include <cuda_fp16.h>
 
 #include <algorithm>
 #include <array>
@@ -12,6 +13,7 @@
 #include <cstdlib>
 #include <limits>
 #include <memory>
+#include <random>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -101,6 +103,164 @@ void cuda_rows(Drama3Session* h, const std::vector<float>& rows, const std::vect
     if (reused) throw std::runtime_error("fresh prefill did not invalidate the checkpoint");
 }
 
+// Exercise the Q8 tower at the actual projection widths. Check a small sample of
+// output rows in double precision and compare the overlapping lanes across widths.
+void check_tower(int k, int nr, bool normalize, bool gate, bool residual) {
+    constexpr int max_batch = 8;
+    const int rows = gate ? 2 * nr : nr;
+    std::mt19937 rand(42);
+    auto value = [&]() { return (int(rand() % 2001) - 1000) * .001f; };
+    std::vector<float> input(k * max_batch), rms(k), add(nr * max_batch), outputs(nr * max_batch), ref;
+    std::vector<int8_t> w((size_t) rows * k);
+    std::vector<uint16_t> scales(w.size() / 128);
+    for (auto& v : w) v = (int8_t) (int(rand() % 256) - 128);
+    for (auto& v : scales) v = __half_as_ushort(__float2half_rn((rand() % 1024 + 1) * .000001f));
+    for (auto& v : input) v = value();
+    for (auto& v : rms) v = value();
+    for (auto& v : add) v = value();
+    std::vector<std::unique_ptr<void, decltype(&cudaFree)>> buffers;
+    const auto upload = [&]<typename T>(const std::vector<T>& v) {
+        T* p = nullptr;
+        gpu(cudaMalloc(&p, v.size() * sizeof(T)));
+        buffers.emplace_back(p, &cudaFree);
+        gpu(cudaMemcpy(p, v.data(), v.size() * sizeof(T), cudaMemcpyHostToDevice));
+        return p;
+    };
+    const auto* dx = upload(input);
+    const auto* dr = upload(add);
+    const auto* dw = upload(w);
+    const auto* ds = upload(scales);
+    const auto* dn = normalize ? upload(rms) : nullptr;
+    auto* tmp = upload(input);
+    auto* dy = upload(outputs);
+    Drama3ProjectionLane lanes[max_batch]{};
+    for (int j = 0; j < max_batch; ++j) lanes[j] = {dx + j * k, residual ? dr + j * nr : nullptr, dy + j * nr};
+    constexpr float eps = 1e-6f;
+    for (int batch : {8, 4, 2}) {
+        gpu(cudaMemset(dy, 0xff, outputs.size() * sizeof(float)));
+        gpu((cudaError_t) drama3_project_q8_cuda(dw, ds, dn, lanes, tmp, batch, nr, k, gate, eps, nullptr));
+        gpu(cudaMemcpy(outputs.data(), dy, batch * nr * sizeof(float), cudaMemcpyDeviceToHost));
+        if (ref.empty()) ref = outputs;
+        else if (!std::equal(outputs.begin(), outputs.begin() + batch * nr, ref.begin()))
+            throw std::runtime_error("Q8 tower product depends on batch width");
+    }
+    double peak = 0., error = 0.;
+    for (int j = 0; j < max_batch; ++j) {
+        const auto* x = input.data() + j * k;
+        double ss = 0.;
+        for (int i = 0; i < k; ++i) ss += (double) x[i] * x[i];
+        const double inv = 1. / std::sqrt(ss / k + eps);
+        const auto dot = [&](int r) {
+            double sum = 0.;
+            for (int i = 0; i < k; ++i) {
+                const auto at = r * k + i;
+                const double s = __half2float(__ushort_as_half(scales[at / 128]));
+                sum += w[at] * s * x[i] * (normalize ? inv * rms[i] : 1.);
+            }
+            return sum;
+        };
+        for (int r = 0; r < nr; r += 47) {
+            const auto v = dot(r);
+            const auto expected = gate ? v * dot(nr + r) / (1. + std::exp(-v)) : v + (residual ? add[j * nr + r] : 0.);
+            const float actual = ref[j * nr + r];
+            if (!std::isfinite(actual)) throw std::runtime_error("nonfinite Q8 tower output");
+            peak = std::max(peak, std::abs(expected));
+            error = std::max(error, std::abs(expected - actual));
+        }
+    }
+    std::printf("Q8 %d x %d vs double: max abs %.7g, relative to peak %.7g\n", rows, k, error, error / peak);
+    if (!(error < 1.e-5 * peak)) throw std::runtime_error("Q8 tower product differs from double");
+}
+
+using Handle = std::unique_ptr<Drama3Session, decltype(&drama3_close)>;
+
+void check_batches(Handle& serial, const char* path, const std::vector<float>& rows) {
+    constexpr int lanes = 8, steps = 3, common = 8, labels = 4097;
+    // Deliberately different prompt lengths, private suffixes and feedback, same reference.
+    struct Fixture {
+        int prompt;
+        std::vector<float> input, hidden;
+        std::array<std::array<float, labels>, steps + 1> scores;
+    };
+    std::vector<Fixture> cases(lanes);
+    for (int i = 0; i < lanes; ++i) {
+        auto& f = cases[i];
+        f.prompt = n - steps - i;
+        f.input = rows;
+        f.hidden.resize(rows.size());
+        std::rotate(f.input.begin() + common * width, f.input.begin() + (common + i) * width, f.input.end());
+        check(drama3_prefill_embeddings(serial.get(), f.input.data(), f.prompt, f.hidden.data(), f.scores[0].data()));
+        for (int j = 0; j < steps; ++j) {
+            const int at = (f.prompt + j) * width;
+            check(drama3_step(serial.get(), f.input.data() + at, f.hidden.data() + at, f.scores[j + 1].data()));
+        }
+    }
+    serial.reset();
+    for (int count : {2, 4, 8}) {
+        Handle h(drama3_open_many(path, n, 0, count), drama3_close);
+        if (!h) throw std::runtime_error(drama3_error());
+        struct Device {
+            float* buf = nullptr;
+            cudaStream_t stream = nullptr;
+            ~Device() { if (buf) cudaFree(buf); if (stream) cudaStreamDestroy(stream); }
+        } d;
+        gpu(cudaStreamCreateWithFlags(&d.stream, cudaStreamNonBlocking));
+        auto st = d.stream;
+        const size_t elements = rows.size();
+        gpu(cudaMalloc(&d.buf, (2 * elements + count * labels) * sizeof(float)));
+        auto* x = d.buf;
+        auto* y = x + elements;
+        auto* z = y + elements;
+        std::vector<float> out(elements), scores(count * labels);
+        const auto step = [&] { return drama3_step_many(h.get(), x, y, z, st); };
+        if (!step() || !drama3_step_cuda(h.get(), x, y, z, st) ||
+            !drama3_prefill_lane(h.get(), count, x, common, y, z, st))
+            throw std::runtime_error("invalid batch access succeeded");
+        for (int pass = 0; pass < 2; ++pass) {
+            const auto fixture = [&](int i) -> const Fixture& { return cases[pass ? count - 1 - i : i]; };
+            for (int i = 0; i < count; ++i) {
+                const auto& f = fixture(i);
+                const size_t bytes = f.prompt * width * sizeof(float);
+                gpu(cudaMemcpyAsync(x, f.input.data(), bytes, cudaMemcpyHostToDevice, st));
+                if (pass == 0) {
+                    int reused = -1;
+                    check(drama3_prefill_lane_cached(h.get(), i, x, f.prompt, common, y, z, st, &reused));
+                    if (reused != (i ? common : 0)) throw std::runtime_error("incorrect lane prefix reuse");
+                    if (i == 0 && !step()) throw std::runtime_error("accepted a partial batch");
+                } else {
+                    check(drama3_prefill_lane(h.get(), i, x, f.prompt, y, z, st));
+                }
+                gpu(cudaMemcpyAsync(out.data(), y, bytes, cudaMemcpyDeviceToHost, st));
+                gpu(cudaMemcpyAsync(scores.data(), z, labels * sizeof(float), cudaMemcpyDeviceToHost, st));
+                gpu(cudaStreamSynchronize(st));
+                if (!std::equal(out.begin(), out.begin() + f.prompt * width, f.hidden.begin()) ||
+                    !std::equal(scores.begin(), scores.begin() + labels, f.scores[0].begin()))
+                    throw std::runtime_error("lane prefill differs from serial");
+            }
+            for (int j = 0; j < steps; ++j) {
+                for (int i = 0; i < count; ++i) {
+                    const auto& f = fixture(i);
+                    gpu(cudaMemcpyAsync(x + i * width, f.input.data() + (f.prompt + j) * width,
+                                        width * sizeof(float), cudaMemcpyHostToDevice, st));
+                }
+                check(step());
+                gpu(cudaMemcpyAsync(out.data(), y, count * width * sizeof(float), cudaMemcpyDeviceToHost, st));
+                gpu(cudaMemcpyAsync(scores.data(), z, scores.size() * sizeof(float), cudaMemcpyDeviceToHost, st));
+                gpu(cudaStreamSynchronize(st));
+                for (int i = 0; i < count; ++i) {
+                    const auto& f = fixture(i);
+                    if (!std::equal(out.begin() + i * width, out.begin() + (i + 1) * width,
+                                    f.hidden.begin() + (f.prompt + j) * width) ||
+                        !std::equal(scores.begin() + i * labels, scores.begin() + (i + 1) * labels, f.scores[j + 1].begin()))
+                        throw std::runtime_error("batched hidden state or scores differ from serial");
+                }
+            }
+            if (!step()) throw std::runtime_error("batch stepped beyond one lane's context");
+        }
+        std::printf("ok: %d lanes match serial prompts, continuations and scores before and after slot reuse\n", count);
+    }
+}
+
 std::vector<float> embeddings(const char* path) {
     basalt::core::ModelFile f;
     std::string err;
@@ -126,8 +286,13 @@ int main(int argc, char** argv) try {
         std::puts("skip: pass a Drama 3 pack or set BASALT_DRAMA3_PACK");
         return 77;
     }
+    check_tower(4096, 2048, false, false, false);
+    check_tower(2048, 9216, true, false, false);
+    check_tower(4096, 2048, false, false, true);
+    check_tower(2048, 6144, true, true, false);
+    check_tower(6144, 2048, false, false, true);
+    check_tower(2048, 4096, true, false, false);
     auto rows = embeddings(path);
-    using Handle = std::unique_ptr<Drama3Session, decltype(&drama3_close)>;
     Handle h(drama3_open(path, n, 0), drama3_close);
     if (!h) throw std::runtime_error(drama3_error());
     std::vector<float> hidden(n * width), cached(n * width);
@@ -150,9 +315,12 @@ int main(int argc, char** argv) try {
     check_prefixes(h.get(), rows, hidden, logits);
     cuda_rows(h.get(), rows, hidden, logits, false);
     cuda_rows(h.get(), rows, hidden, logits, true);
+    const float original = rows[0];
     rows[0] = std::numeric_limits<float>::quiet_NaN();
     if (!drama3_prefill_embeddings(h.get(), rows.data(), 1, cached.data(), scores.data()))
         throw std::runtime_error("accepted a non-finite embedding");
+    rows[0] = original;
+    check_batches(h, path, rows);
     std::printf("ok: %d prefixes, continuations and %zu scores, token 250147, host and both CUDA streams agree\n", n, scores.size());
     return 0;
 } catch (const std::exception& e) {

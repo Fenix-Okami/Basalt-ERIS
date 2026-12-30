@@ -74,8 +74,9 @@ void check_cuda_io(int device, void* stream, const float* rows, float* hidden, f
 
 struct Drama3Session {
     basalt::model::Started started;
-    int device = 0, context = 0, pos = 0;
-    // The fixed KV cache is append-only beyond this prefix. Only the recurrent state
+    int device = 0, context = 0, prefix_lane = 0;
+    int positions[8]{};
+    // The prefix lane retains its KV cells. Only the recurrent state
     // and hidden rows need a snapshot. Keep them in system RAM on a full card.
     std::vector<float> prefix_rows, prefix_hidden;
     std::vector<uint8_t> checkpoint;
@@ -83,7 +84,7 @@ struct Drama3Session {
 
 extern "C" const char* drama3_error(void) { return last_error; }
 
-extern "C" Drama3Session* drama3_open(const char* pack, int context, int device) {
+static Drama3Session* open_sessions(const char* pack, int context, int device, int count) {
     using namespace basalt;
     Drama3Session* result = nullptr;
     checked([&] {
@@ -117,24 +118,76 @@ extern "C" Drama3Session* drama3_open(const char* pack, int context, int device)
         session->context = context;
         model::LoadRequest req;
         req.paths = {pack};
+        req.sessions = count;
         req.max_context = context;
         req.kv = "fp16";
-        req.kv_resident = context;  // one fixed cache, no prompt-chunk workspace
+        req.kv_resident = context;  // fixed cache per slot, no prompt-chunk workspace
         check(adapter->start(req, session->started));
-        check(session->started.sessions.front()->prepare());
+        require(session->started.sessions.size() == (size_t) count, "feature batch did not fit");
+        for (auto& slot : session->started.sessions) check(slot->prepare());
         result = session.release();
     });
     return result;
 }
 
-namespace {
-int forward(Drama3Session* h, const int32_t* ids, const float* rows, int n, bool reset, float* hidden, float* scores,
-            bool device = false, void* stream = nullptr) {
+extern "C" Drama3Session* drama3_open(const char* pack, int context, int device) {
+    return open_sessions(pack, context, device, 1);
+}
+
+extern "C" Drama3Session* drama3_open_many(const char* pack, int context, int device, int count) {
+    if (count < 2 || count > 8) {
+        checked([] { require(false, "expected 2..8 speech lanes"); });
+        return nullptr;
+    }
+    return open_sessions(pack, context, device, count);
+}
+
+extern "C" int drama3_step_many(Drama3Session* h, const float* rows, float* hidden, float* scores, void* stream) {
     return checked([&] {
-        require(h && (ids || rows) && n > 0 && hidden && scores, "missing session, input rows or output buffers");
-        const int pos = reset ? 0 : h->pos;
+        require(h && h->started.sessions.size() >= 2, "expected a speech batch");
+        const basalt::core::OnDevice on(h->device);
+        check_device(h->device);
+        check_cuda_io(h->device, stream, rows, hidden, scores);
+        const int n = (int) h->started.sessions.size();
+        basalt::model::ModelSession* slots[8]{};
+        for (int i = 0; i < n; ++i) {
+            require(h->positions[i] > 0 && h->positions[i] < h->context, "prefill every slot and leave room for a step");
+            slots[i] = h->started.sessions[i].get();
+        }
+        basalt::dense::FeatureRows b;
+        b.count = n;
+        b.embeddings = rows;
+        b.hidden = hidden;
+        b.device = true;
+        b.stream = stream;
+        b.logits[0] = {kEos - kFirst, 1, scores};
+        b.logits[1] = {kStart - kFirst, kCodes, scores + 1};
+        auto status = basalt::dense::step_feature_batch(slots, n, h->positions, b);
+        if (!status.ok()) {
+            for (int& pos : h->positions) pos = 0;
+            check(status);
+        }
+        for (int i = 0; i < n; ++i) ++h->positions[i];
+    });
+}
+
+namespace {
+// Only the single-session entry points pass -1. A lane index always selects a batch.
+int slot_index(const Drama3Session* h, int lane) {
+    require(h != nullptr, "missing session");
+    const int size = (int) h->started.sessions.size();
+    require(size == 1 ? lane == -1 : lane >= 0 && lane < size, "invalid speech lane or session width");
+    return lane < 0 ? 0 : lane;
+}
+
+int forward(Drama3Session* h, const int32_t* ids, const float* rows, int n, bool reset, float* hidden, float* scores,
+            bool device = false, void* stream = nullptr, int lane = -1) {
+    return checked([&] {
+        const int index = slot_index(h, lane);
+        require((ids || rows) && n > 0 && hidden && scores, "missing input rows or output buffers");
+        const int pos = reset ? 0 : h->positions[index];
         require(reset || pos > 0, "prefill before the first step");
-        require(n <= h->context - pos, "sequence exceeds the context");
+        require(n <= h->context - pos - (lane >= 0), "sequence exceeds the context");
         const basalt::core::OnDevice on(h->device);
         check_device(h->device);
         if (device) check_cuda_io(h->device, stream, rows, hidden, scores);
@@ -150,13 +203,20 @@ int forward(Drama3Session* h, const int32_t* ids, const float* rows, int n, bool
         batch.device = device;
         batch.stream = stream;
         if (reset) h->prefix_rows.clear();
-        h->pos = 0;  // a failed forward requires a fresh prefill
-        check(basalt::dense::decode_features(*h->started.sessions.front(), batch));
+        h->positions[index] = 0;  // a failed forward requires a fresh prefill
+        auto& slot = *h->started.sessions[index];
+        check(basalt::dense::decode_features(slot, batch));
+        if (lane >= 0) {
+            // Commit the final partial window before another slot reuses the shared scratch.
+            basalt::core::RunningState state;
+            check(slot.running_state(pos + n, true, state));
+            require(cudaStreamSynchronize(static_cast<cudaStream_t>(state.stream)) == cudaSuccess, "lane prefill failed");
+        }
         if (!device) {
             require(finite_rows(hidden, (size_t) n * kHidden), "non-finite backbone hidden row");
             require(finite_rows(scores, kCodes + 1), "non-finite backbone scores");
         }
-        h->pos = pos + n;
+        h->positions[index] = pos + n;
     });
 }
 }  // namespace
@@ -177,10 +237,16 @@ extern "C" int drama3_prefill_embeddings_cuda(Drama3Session* h, const float* row
 extern "C" int drama3_step_cuda(Drama3Session* h, const float* row, float* hidden, float* scores, void* stream) {
     return forward(h, nullptr, row, 1, false, hidden, scores, true, stream);
 }
-extern "C" int drama3_prefill_cached_cuda(Drama3Session* h, const float* rows, int n, int prefix,
-                                          float* hidden, float* scores, void* stream, int* reused) {
+extern "C" int drama3_prefill_lane(Drama3Session* h, int lane, const float* rows, int n,
+                                   float* hidden, float* scores, void* stream) {
+    return forward(h, nullptr, rows, n, true, hidden, scores, true, stream, lane < 0 ? -2 : lane);
+}
+
+static int cached(Drama3Session* h, int lane, const float* rows, int n, int prefix,
+                  float* hidden, float* scores, void* stream, int* reused) {
     return checked([&] {
-        require(h && reused && prefix > 0 && prefix < n && n <= h->context, "invalid prefix or context");
+        const int index = slot_index(h, lane);
+        require(reused && prefix > 0 && prefix < n && n <= h->context - (lane >= 0), "invalid prefix or context");
         const basalt::core::OnDevice on(h->device);
         check_device(h->device);
         check_cuda_io(h->device, stream, rows, hidden, scores);
@@ -195,19 +261,21 @@ extern "C" int drama3_prefill_cached_cuda(Drama3Session* h, const float* rows, i
         const bool hit = h->prefix_rows.size() == count && !std::memcmp(key.data(), h->prefix_rows.data(), bytes);
         *reused = 0;
         h->prefix_rows.clear();
-        h->pos = 0;
-        auto& session = *h->started.sessions.front();
+        h->positions[index] = 0;
+        auto& session = *h->started.sessions[index];
         basalt::core::RunningState state;
         std::string err;
         if (hit) {
+            if (index != h->prefix_lane)
+                check(session.copy_cells_from(*h->started.sessions[h->prefix_lane], prefix));
             check(session.running_state(prefix, false, state));
             require(h->checkpoint.size() == state.bytes(), "prefix state size changed");
             if (!basalt::core::running_copy_in(state, h->checkpoint.data(), err)) throw std::runtime_error(err);
             check(session.running_restored(prefix, h->checkpoint.data()));
             copy(hidden, h->prefix_hidden.data(), bytes, cudaMemcpyHostToDevice);
-            h->pos = prefix;
+            h->positions[index] = prefix;
         } else {
-            if (forward(h, nullptr, rows, prefix, true, hidden, scores, true, stream))
+            if (forward(h, nullptr, rows, prefix, true, hidden, scores, true, stream, lane))
                 throw std::runtime_error(last_error);
             check(session.running_state(prefix, true, state));
             h->checkpoint.resize(state.bytes());
@@ -216,12 +284,21 @@ extern "C" int drama3_prefill_cached_cuda(Drama3Session* h, const float* rows, i
             h->prefix_hidden.resize(count);
             copy(h->prefix_hidden.data(), hidden, bytes, cudaMemcpyDeviceToHost);
         }
-        if (forward(h, nullptr, rows + count, n - prefix, false, hidden + count, scores, true, stream))
+        if (forward(h, nullptr, rows + count, n - prefix, false, hidden + count, scores, true, stream, lane))
             throw std::runtime_error(last_error);
         require(cudaStreamSynchronize(caller) == cudaSuccess, "prefix continuation failed");
+        h->prefix_lane = index;
         h->prefix_rows = std::move(key);
         *reused = hit ? prefix : 0;
     });
+}
+extern "C" int drama3_prefill_cached_cuda(Drama3Session* h, const float* rows, int n, int prefix,
+                                          float* hidden, float* scores, void* stream, int* reused) {
+    return cached(h, -1, rows, n, prefix, hidden, scores, stream, reused);
+}
+extern "C" int drama3_prefill_lane_cached(Drama3Session* h, int lane, const float* rows, int n, int prefix,
+                                          float* hidden, float* scores, void* stream, int* reused) {
+    return cached(h, lane < 0 ? -2 : lane, rows, n, prefix, hidden, scores, stream, reused);
 }
 extern "C" void drama3_close(Drama3Session* h) {
     if (!h) return;

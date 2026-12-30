@@ -88,7 +88,7 @@ void batch_body(Model& m, const BatchSeg* segs, int S) {
     const Weights& w = m.wd;
     {
         kernels::PdlScope pdl(true);
-        if (m.lb == 0) embed_rows(m, b.tok, rows, s);
+        if (m.lb == 0 && !m.o.decode_only) embed_rows(m, b.tok, rows, s);
         // the block drafter's features packed in b.dacc until Session::batch_take copies each session's rows
         window_layers(m, rows, b.dacc, [&](int il) {
             const Layer& L = w.layers[(size_t) il];
@@ -97,7 +97,7 @@ void batch_body(Model& m, const BatchSeg* segs, int S) {
             win_ffn(m, L, rows, s);
         }, s);
         if (m.lb > 0) return;   // the second card of a split has no head
-        bool need_xn = !on_wg(w.head.type);
+        bool need_xn = m.o.decode_only || !on_wg(w.head.type);
         for (int k = 0; k < S && !need_xn; ++k) need_xn = segs[k].st->hid != nullptr;
         prod(m, w.head, wnorm(m, b.x, w.out_norm, need_xn ? b.xn : nullptr, w.head.type, H, rows, g.eps, s), b.hl, rows, s);
     }

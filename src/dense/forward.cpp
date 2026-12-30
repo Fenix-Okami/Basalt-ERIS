@@ -224,4 +224,54 @@ model::Result decode_features(model::ModelSession& session, const FeatureRows& r
     return dense ? dense->features(rows) : fail("feature rows require a dense session");
 }
 
+model::Result step_feature_batch(model::ModelSession* const* sessions, int count, const int* pos, const FeatureRows& rows) {
+    if (!sessions || !pos || count < 2 || count > kNarrow || rows.count != count || rows.tokens || !rows.device || !rows.embeddings || !rows.hidden)
+        return fail("invalid feature batch");
+    Session* lead = dynamic_cast<Session*>(sessions[0]);
+    if (!lead || !lead->m_.o.decode_only || lead->m_.o.sessions != count) return fail("incompatible feature sessions");
+    Model& m = lead->m_;
+    BatchSeg segs[kNarrow]{};
+    int32_t pos3[kNarrow * 3]{};
+    for (int i = 0; i < count; ++i) {
+        Session* t = dynamic_cast<Session*>(sessions[i]);
+        for (int j = 0; j < i; ++j)
+            if (sessions[i] == sessions[j]) return fail("duplicate feature session");
+        if (!t || &t->m_ != &m || t->pend_T_ || pos[i] < 1 || pos[i] >= m.o.max_context || t->cells_valid_ != pos[i])
+            return fail("unsettled session or position outside the feature context");
+        segs[i] = {&t->st_, 1, pos[i]};
+        pos3[3 * i] = pos3[3 * i + 1] = pos3[3 * i + 2] = pos[i];
+    }
+    size_t stride = 0;
+    for (const auto& range : rows.logits) {
+        if (!range.dest || range.first < 0 || range.count <= 0 || range.first > m.g.n_vocab - range.count)
+            return fail("invalid feature output range");
+        stride += range.count;
+    }
+    const cudaStream_t s = lead->st_.stream, caller = static_cast<cudaStream_t>(rows.stream);
+    if (cudaEventRecord(m.pre_in, caller) != cudaSuccess || cudaStreamWaitEvent(s, m.pre_in, 0) != cudaSuccess)
+        return fail("feature inputs unavailable");
+    const size_t values = (size_t) count * m.g.n_embd;
+    kernels::to_bf16(rows.embeddings, m.ws.x, values, s);
+    std::string err;
+    if (!forward_batch(m, segs, count, nullptr, pos3, err)) {
+        cudaStreamSynchronize(s);
+        return fail(err);
+    }
+    for (int i = 0; i < count; ++i) {
+        // The batched GDN kernel writes the recurrence in place. Keep each row's own convolution history.
+        commit_window(m, *segs[i].st, 1, s, true);
+        segs[i].st->state_written = false;
+        static_cast<Session*>(sessions[i])->cells_valid_ = pos[i] + 1;
+    }
+    if (cudaMemcpyAsync(rows.hidden, m.ws.xn, values * sizeof(float), cudaMemcpyDeviceToDevice, s) != cudaSuccess)
+        return fail("feature batch hidden row copy failed");
+    for (const auto& range : rows.logits)
+        if (cudaMemcpy2DAsync(range.dest, stride * sizeof(float), m.ws.hl + range.first, m.g.n_vocab * sizeof(float),
+                              range.count * sizeof(float), count, cudaMemcpyDeviceToDevice, s) != cudaSuccess)
+            return fail("feature batch scores copy failed");
+    if (cudaEventRecord(m.pre_out, s) != cudaSuccess || cudaStreamWaitEvent(caller, m.pre_out, 0) != cudaSuccess)
+        return fail("feature batch output unavailable");
+    return {};
+}
+
 }  // namespace basalt::dense

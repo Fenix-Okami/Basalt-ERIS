@@ -15,6 +15,37 @@ void drama3_close(Drama3Session* session);
 // Thread-local, valid until the next open, prefill or step on this thread.
 const char* drama3_error(void);
 
+// Fixed-width CUDA batches share the backbone weights. Open 2..8 independent sessions.
+// Prefill each lane (0-based) with 1..context-1 rows before stepping. Inputs and outputs
+// follow the device and stream contract below. Lane prefill is synchronous.
+// Each step reads [count,2048] and writes [count,2048] and [count,4097] in lane order.
+// All lanes advance, including completed ones. Refill all lanes for a new batch.
+// Use one caller stream for the lifetime of a batch. Single-session calls reject batches.
+Drama3Session* drama3_open_many(const char* pack, int context, int device, int count);
+int drama3_prefill_lane(Drama3Session* session, int lane, const float* rows, int n,
+                        float* hidden, float* scores, void* stream);
+// Reuse an exact input prefix across slots. The destination gets independent KV and
+// recurrent state. As in drama3_prefill_cached_cuda, reused receives prefix or zero.
+int drama3_prefill_lane_cached(Drama3Session* session, int lane, const float* rows, int n, int prefix,
+                               float* hidden, float* scores, void* stream, int* reused);
+int drama3_step_many(Drama3Session* session, const float* rows, float* hidden, float* scores, void* stream);
+
+// Optional CUDA graph node for the caller's speech tower. lanes is a host array of
+// batch entries (2, 4 or 8). All pointed-to arrays are contiguous on the current device
+// with 16-byte alignment. Each lane supplies x[k], optional residual[n] and y[n].
+// weights is signed Q8 [n,k] with one FP16 scale per 128 columns. gate=1 expects
+// [2*n,k] gate and up weights and returns SwiGLU without a residual. n is 1..12288,
+// k is 2048, 4096 or 6144. For RMSNorm supply norm[2048], tmp[batch,2048] and eps.
+// Capturable on stream. Returns a CUDA status directly, with zero meaning queued.
+typedef struct Drama3ProjectionLane {
+    const float* x;
+    const float* residual;
+    float* y;
+} Drama3ProjectionLane;
+int drama3_project_q8_cuda(const int8_t* weights, const uint16_t* scale_bits, const float* norm,
+                           const Drama3ProjectionLane* lanes, float* tmp, int batch, int n, int k,
+                           int gate, float eps, void* stream);
+
 // These three calls use contiguous host arrays. Return zero on success. Each prefill starts a
 // new sequence. Hidden is [n, 2048] after final normalization. Scores are the last row's
 // 4097 raw logits in the order EOS, semantic 0 through semantic 4095.

@@ -124,12 +124,40 @@ The input must be finite. The device path skips host readback and finite-value v
 Zero indicates that the work was queued. CUDA events order the decoder after preceding work on the
 caller stream and its outputs before subsequent work on that stream. Keep the arrays alive through
 the dependency. Check asynchronous errors when synchronizing the caller stream. The session advances
-its position on the CPU and replays its own CUDA graph. Call the library outside graph capture.
+its position on the CPU and replays its own CUDA graph. Call the backbone outside graph capture.
 An external codebook graph can replay between calls on the same stream.
 
 The caller decodes the sequence of audio codes into a waveform. The library does not load the
 audio modules, run a server, or start a text drafter. See [Fish's model](https://github.com/fishaudio/fish-speech/blob/0f8a12e8a651062fdee9c33a894bdccd3a8513f1/fish_speech/models/text2semantic/fish_omni/model.py)
 for feedback composition.
+
+### Independent speech batches
+
+Use the native library for offline batches. The HTTP speech worker still processes one
+request at a time. A batch advances one audio frame per lane in a single backbone pass.
+The sessions share weights, with separate attention caches, convolution history and
+Gated DeltaNet state. Allocate context for the longest prompt plus the maximum number
+of rounds, including any read-ahead after EOS.
+
+1. Open a fixed width of 2 through 8 with `drama3_open_many`. For one sequence use
+   `drama3_open`. Serialize calls on one CUDA stream per handle.
+2. Call `drama3_prefill_lane` with each zero-based lane and its embedded prompt. The
+   output shapes match the CUDA prefill above. For a common reference use
+   `drama3_prefill_lane_cached` instead. A matching prefix copies the attention
+   cells to the destination lane and restores the running state. Each prompt must
+   leave at least one row available. Lane prefill finishes before returning.
+3. Maintain independent codebook caches, RNG counters, repetition histories and stop
+   positions. Replay the caller's codebook graph and pass contiguous FP32 embeddings
+   shaped `[lanes, 2048]` to `drama3_step_many`. It fills hidden rows of the same
+   shape and `[lanes, 4097]` scores in the same order.
+4. Keep the shape fixed and provide valid inputs for every lane until the group
+   finishes. Discard each lane's frames from its first EOS onward. Prefill all lanes
+   again before starting another group. Release the handle with `drama3_close`.
+
+The optional `drama3_project_q8_cuda` kernel shares a speech tower matrix across 2, 4 or
+8 rows. Capture it in the caller's graph, with a host array of device pointers and
+caller-owned workspace as described in the C header. This low-level call returns
+a CUDA status. The caller still supplies the Q8 weights and manages all audio state.
 
 ### Reusing a reference
 
@@ -194,7 +222,9 @@ replay CUDA graphs with rotating weight buffers. The eight-row expert test uses 
 experts to measure memory traffic. Real prompts can share experts across rows.
 For each supported pack run `qwen35_drama3_session_test` with the pack path, or set `BASALT_DRAMA3_PACK`
 and run `ctest --test-dir build-drama3 -R qwen35_drama3 --output-on-failure`. The session test
-checks the first semantic prediction, reset, context bounds, malformed inputs and five cached
+compares the Q8 products with double precision and checks widths 2, 4 and 8 against serial
+prompts and feedback, including different lengths, reference reuse, reversed slots and
+context exhaustion. It also checks the first semantic prediction, reset, context bounds, malformed inputs and five cached
 steps against a full token-ID prompt. It checks CUDA buffers on a default and a nonblocking stream.
 Each embedded prefix of the 23-row fixture must produce the same hidden rows and final scores as
 one-row decoding. A subsequent step checks the cache across both full and partial windows.

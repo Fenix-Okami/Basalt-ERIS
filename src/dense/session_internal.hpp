@@ -70,6 +70,7 @@ public:
     // session_decode.cpp
     Result decode_window(const model::DecodeRequest& r) override;
     Result features(const FeatureRows& rows);
+    friend model::Result step_feature_batch(model::ModelSession* const*, int, const int*, const FeatureRows&);
 
     int batch_rows() const override { return m_.rows; }
     Result decode_kept(model::ModelSession* const* sessions, const int* kept, int n) override;

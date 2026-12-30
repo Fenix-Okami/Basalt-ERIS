@@ -199,6 +199,9 @@ struct FeatureRows {
     void* stream = nullptr;
 };
 model::Result decode_features(model::ModelSession& session, const FeatureRows& rows);
+/// Independent feature sequences, one contiguous input/output row per fixed-cache session.
+model::Result step_feature_batch(model::ModelSession* const* sessions, int count, const int* positions,
+                                 const FeatureRows& rows);
 /// With the KV pool, once every session is made: the prompt workspaces placed, then the pool sized from the device memory
 /// left past `reserve` bytes and the spare the batch windows' graphs take; it holds one session of the whole context and the
 /// floor --kv-pool asks for the slots asked (kv_floor_shape) beside their graphs, or fails (core::kv_pool_context_refusal,
