@@ -18,7 +18,7 @@ namespace basalt::kernels::moe {
 
 /// The expert tables of one layer: `n_expert` blobs `blob` bytes apart from `base` (device). `type`: the blobs' format,
 /// NVFP4 (40, as above) or MXFP8 (46: per 128 values four UE8M0 scales of 32, then 128 E4M3 codes; no tail), gate, up
-/// and down alike.
+/// and down alike. INT4_G128 (47) stores 128 codes in 64 bytes, low nibble first, then an FP16 scale, no tail.
 struct Experts {
     const uint8_t* base = nullptr;
     size_t blob = 0;
@@ -30,6 +30,11 @@ struct Experts {
 /// multiple of 144: MMQ strides experts in whole 36-byte blocks, 16-byte aligned) for these widths (multiples of 64).
 size_t tail_offset(int hidden, int ff);
 size_t blob_bytes(int hidden, int ff);
+inline size_t blob_bytes(int hidden, int ff, int type) {
+    if (type == 47) return 3 * (size_t) hidden * ff / 128 * 66;
+    if (type == 46) return 3 * (size_t) hidden * ff / 128 * 132;
+    return blob_bytes(hidden, ff);
+}
 
 /// logits[t][r] = x_t . w_r for the `rows` rows of w (BF16 [rows][hidden]: the router's, then the shared expert's gate), x
 /// FP32 [T][hidden]; hidden 2048.  Rows of logits are `ld` floats apart.

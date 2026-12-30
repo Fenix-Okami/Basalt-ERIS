@@ -1,5 +1,5 @@
 #pragma once
-// src/kernels/cuda/expert_tile.cuh - grouped expert products (NVFP4 / MXFP8 weights) on tensor cores, the weights as the
+// src/kernels/cuda/expert_tile.cuh - grouped expert products (NVFP4 / MXFP8 / INT4_G128 weights) on tensor cores, the weights as the
 // MMA's M side. Device code only: a model's translation unit instantiates the kernels with its own finish (see
 // down_kernel) and must target the a-variant of the architecture (the E2M1 codes convert with cvt.rn.f16x2.e2m1x2).
 //
@@ -35,7 +35,7 @@
 
 namespace basalt::kernels::xt {
 
-constexpr int kNvfp4 = 40, kMxfp8 = 46;
+constexpr int kNvfp4 = 40, kMxfp8 = 46, kInt4G128 = 47;
 constexpr int kChunk = 128;          ///< k a pipeline stage carries
 constexpr int kTicketCh = 64;        ///< channels one finish ticket counts
 constexpr int kMaxGroups = 256;      ///< groups (experts) a call has at most
@@ -44,9 +44,9 @@ constexpr int kMaxGroups = 256;      ///< groups (experts) a call has at most
 template<int TY, int K, int TT_, int ROWS_, int NS_>
 struct Cfg {
     static constexpr int TT = TT_, ROWS = ROWS_, NS = NS_, NT = 2 * ROWS_;
-    static constexpr int ROWB = TY == kNvfp4 ? K / 64 * 36 : K / 128 * 132;   ///< bytes of a weight row
-    static constexpr int CB = TY == kNvfp4 ? 72 : 132;                         ///< bytes of a row's chunk
-    static constexpr int WSZ = TY == kNvfp4 ? 72 : 136;  ///< bytes staged a row a chunk: 8-byte pieces from the 8-aligned byte at or before it
+    static constexpr int CB = TY == kNvfp4 ? 72 : TY == kInt4G128 ? 66 : 132;
+    static constexpr int ROWB = K / kChunk * CB;
+    static constexpr int WSZ = (CB + 7) / 8 * 8;  ///< bytes staged a row a chunk: 8-byte pieces from the 8-aligned byte at or before it
     static constexpr int WP = WSZ / 8;
     static constexpr int KC = K / kChunk;
     static constexpr int AST = 2 * kChunk + 16;          ///< a staged activation chunk's stride (16 more: no bank conflicts)
@@ -129,6 +129,23 @@ __device__ __forceinline__ void decode_row(const uint8_t* row, int o, int h, int
         for (int j = 0; j < 4; ++j) {
             p[j] = hmul2_u(d0[j], s2);
             p[4 + j] = hmul2_u(d1[j], s2);
+        }
+    } else if constexpr (TY == kInt4G128) {
+        // Consecutive nibbles, 16 values per lane. The FP16 scale at byte 64 belongs to this entire chunk.
+        const uint16_t* q = reinterpret_cast<const uint16_t*>(row + o);
+        const uint32_t s2 = (uint32_t) q[32] * 0x00010001u;
+        q += 16 * h + 4 * c;
+#pragma unroll
+        for (int k = 0; k < 2; ++k) {
+            const uint32_t codes = q[k] | ((uint32_t) q[k + 2] << 16);
+#pragma unroll
+            for (int j = 0; j < 4; ++j) {
+                // Half values 1024 + code, then subtract 1032 to remove the offset of 8.
+                const uint32_t bits = ((codes >> (4 * j)) & 0x000f000fu) | 0x64006400u;
+                uint32_t pair;
+                asm("sub.rn.f16x2 %0, %1, %2;" : "=r"(pair) : "r"(bits), "r"(0x64086408u));
+                p[4 * k + j] = hmul2_u(pair, s2);
+            }
         }
     } else {   // the chunk is one block: 4 scale bytes, then 128 codes; this thread's 16 in 32-value block 2 h + c / 2
         const uint8_t* blk = row + o;
@@ -278,8 +295,8 @@ __device__ __forceinline__ void item_loop(uint8_t* smem, const uint8_t* const* r
         cp_commit();
         const uint8_t* W = smem + (q % C::NS) * C::SLOT;
         const uint8_t* A = W + C::W_SLOT;
-        // MXFP8: the chunk's offset in a staged row (the row's start plus q blocks of 132 bytes, mod 8)
-        const int qa = TY == kMxfp8 ? ((oa + 4 * q) & 7) : 0, qb = TY == kMxfp8 ? ((ob + 4 * q) & 7) : 0;
+        // The async copies start at the preceding eight-byte boundary.
+        const int qa = (oa + C::CB * q) & 7, qb = (ob + C::CB * q) & 7;
 #pragma unroll
         for (int h = 0; h < 2; ++h) {
             uint32_t pa[8], pb[8];

@@ -23,6 +23,7 @@ enum class Format {
     F8,      // E4M3 codes [rows][K]
     Nvfp4,   // planes (nvfp4_planes.hpp)
     Bf16,    // [rows][K]
+    Int4G128, // symmetric 4-bit weights with one FP16 scale per 128 input channels
     Q8,      // Q8_0 in planes: int8 codes [rows][K], then fp16 scales [rows][K / 32] (q8_planes); a code times its scale
              // rounds to bf16
 };

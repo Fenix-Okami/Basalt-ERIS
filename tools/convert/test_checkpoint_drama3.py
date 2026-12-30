@@ -1,4 +1,4 @@
-"""CPU checks for the Drama 3 backbone using a miniature block-FP8 release."""
+"""CPU checks for the Drama 3 backbone using miniature block-FP8 and INT4 releases."""
 import json
 import sys
 import tempfile
@@ -17,7 +17,7 @@ from convert_job import Job, ModelFile, die, fingerprint  # noqa: E402
 from test_checkpoint import basalt_values, bf16, needs_regex, write_safetensors  # noqa: E402
 
 
-def fixture(d):
+def fixture(d, int4=False):
     # Retain the real GDN head layout, full semantic range and one 3:1 layer group.
     tc = dict(D.TEXT, layer_types=["linear_attention"] * 3 + ["full_attention"],
               mlp_layer_types=["moe"] * 4, rope_parameters={
@@ -28,6 +28,12 @@ def fixture(d):
                audio_decoder_config=dict(decoder_type="codebook_mtp_shared", num_codebooks=10,
                                          vocab_size=4096, vq_backbone_codebooks=1),
                quantization_config=dict(quant_method="bsgemm-moe", weight_block_size=[128, 128]))
+    if int4:
+        group = dict(bits=4, group_size=128, sym=True)
+        cfg["quantization_config"] = dict(group, quant_method="drama3-int4", desc_act=False,
+                                          experts=dict(group, quant_method="gptq"),
+                                          dense=dict(group, quant_method="gptq_marlin", desc_act=False,
+                                                     targets=list(D.TARGETS)))
     (d / "config.json").write_text(json.dumps(cfg))
     special = ["<|im_end|>", "<|endoftext|>", "<|audio_pad|>"] + [f"<|semantic:{i}|>" for i in range(4096)]
     (d / "tokenizer_config.json").write_text(json.dumps(dict(eos_token=special[0], pad_token=special[1])))
@@ -75,6 +81,23 @@ def fixture(d):
             add(p + "o_proj.weight", 256, 512)
             add(p + "q_norm.weight", 256)
             add(p + "k_norm.weight", 256)
+    if int4:
+        for key in list(tensors):
+            expert = ".mlp.experts." in key
+            if not key.endswith(".weight") or not (expert or key.endswith(tuple(x + ".weight" for x in D.TARGETS))):
+                continue
+            _, (n, k), _ = tensors.pop(key)
+            base = key[:-7]
+            if expert:
+                tensors.pop(key + "_scale_inv")
+            else:
+                tensors[base + ".qzeros"] = ("I32", (k // 128, n // 8), bytes([0x88]) * (k * n // 256))
+                tensors[base + ".g_idx"] = ("I32", (k,), (np.arange(k, dtype="<i4") // 128).tobytes())
+            # Vary the output row and the group so a lost transpose or head permutation is visible.
+            w = np.arange(k // 8 * n, dtype="<u4").reshape(k // 8, n)
+            scale = (1 + np.arange(k // 128 * n) % 997).astype("<f2").reshape(k // 128, n)
+            tensors[base + ".qweight"] = ("I32", w.shape, w.tobytes())
+            tensors[base + ".scales"] = ("F16", scale.shape, scale.tobytes())
     write_safetensors(d / "model-00001-of-00001.safetensors", tensors)
 
 
@@ -90,6 +113,49 @@ class DramaTest(unittest.TestCase):
         small.start()
         cls.addClassCleanup(small.stop)
         fixture(cls.d)
+
+    def test_int4_pack(self):
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            fixture(d, int4=True)
+            a = SimpleNamespace(checkpoint=d, out=d / "test.basalt", name=None, workers=2, force=False, dry_run=False)
+            D.build(a, Job, fingerprint, die)
+            f = ModelFile(str(a.out))
+            meta = json.loads(f.read("meta"))
+            self.assertEqual(meta["gguf_kv"]["qwen35moe.expert_weight_format"], "INT4_G128")
+            self.assertEqual(meta["experts"]["format"], "int4_g128")
+            stride = 3 * 256 * 2 * 66
+            self.assertEqual(meta["experts"]["blob_bytes"], stride)
+            self.assertEqual(len(f.read("experts")), 8 * stride)
+            self.assertEqual(f.read("experts.layout").splitlines()[1], f"0 47 47 0 {stride}".encode())
+            self.assertEqual(sum(t["type_id"] == 47 for t in meta["tensors"].values()), 13)
+            data = f.read("gguf")
+
+            def check_group(buf, pos, n, row, group):
+                words = np.frombuffer(buf, "<u4", 16, pos)
+                np.testing.assert_array_equal(words, row + n * (np.arange(16) + group * 16))
+                self.assertEqual(np.frombuffer(buf, "<f2", 1, pos + 64)[0], 1 + (group * n + row) % 997)
+
+            check_group(f.read("experts"), 7 * stride + 66 * 19, 256, 9, 1)
+            for name, row, g, original_row, original_group in (
+                    ("attn_qkv", 4224, 1, 4352, 1), ("attn_gate", 128, 0, 256, 0), ("ssm_out", 3, 1, 3, 2)):
+                t = meta["tensors"]["blk.0." + name + ".weight"]
+                k, n = t["shape"]
+                check_group(data, t["offset"] + 66 * (row * (k // 128) + g), n, original_row, original_group)
+            ck = C.Checkpoint(d)
+            ck.config["quantization_config"]["group_size"] = 64
+            with self.assertRaisesRegex(D.S.ConvertError, "group_size"):
+                D.DramaPlan(ck)
+            for suffix in ("g_idx", "qzeros"):
+                ck = C.Checkpoint(d)
+                original = ck.raw
+                ck.raw = lambda key: np.zeros(1, "u4") if key.endswith(suffix) else original(key)
+                with self.assertRaisesRegex(D.S.ConvertError, "offset 8"):
+                    D.DramaPlan(ck)
+            ck = C.Checkpoint(d)
+            del ck.t["model.language_model.layers.0.mlp.experts.1.up_proj.scales"]
+            with self.assertRaisesRegex(D.S.ConvertError, "up_proj.scales"):
+                D.DramaPlan(ck)
 
     def test_rejects_incompatible_inputs(self):
         for key, value in (("rotary_interleaved", True), ("num_experts_per_tok", 2),

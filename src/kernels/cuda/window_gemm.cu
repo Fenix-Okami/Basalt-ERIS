@@ -5,6 +5,7 @@
 
 #include <cuda.h>
 #include <cuda_bf16.h>
+#include <cuda_fp16.h>
 #include <cuda_runtime.h>
 
 #include <cstring>
@@ -49,6 +50,67 @@ __device__ __forceinline__ float warp_sum(float v) {
     for (int o = 16; o > 0; o >>= 1) v += __shfl_xor_sync(0xffffffffu, v, o);
     return v;
 }
+// One warp per output row. Two consecutive 128-channel groups occupy a warp. The same
+// reduction serves one decode token and each token of a prompt window.
+__device__ __forceinline__ void int4_product(const Call& c, const uint16_t* act, int row, int t, int lane) {
+    int m = 0;
+    while (row >= c.m[m].rows) {
+        row -= (int) c.m[m].rows;
+        if (++m == c.n) return;
+    }
+    const Matrix& a = c.m[m];
+    const int K = (int) c.K;
+    const uint16_t* w = reinterpret_cast<const uint16_t*>(a.w) + (size_t) row * (K / 128) * 33;
+    const uint4* x = reinterpret_cast<const uint4*>(act + (size_t) t * K);
+    float acc = 0.0f;
+#pragma unroll 4
+    for (int k = 0; k < K / 256; ++k) {
+        const uint16_t* chunk = w + (2 * k + (lane >> 4)) * 33;
+        const uint16_t* pair = chunk + 2 * (lane & 15);
+        const uint32_t word = pair[0] | ((uint32_t) pair[1] << 16);
+        const float scale = __half2float(__ushort_as_half(chunk[32]));
+        const uint4 xx = x[k * 32 + lane];
+        const auto* v = reinterpret_cast<const __nv_bfloat16*>(&xx);
+        float sum = 0.0f;
+#pragma unroll
+        for (int j = 0; j < 8; ++j) {
+            const int q = (int) ((word >> (4 * j)) & 15u) - 8;
+            sum = fmaf((float) q, __bfloat162float(v[j]), sum);
+        }
+        acc = fmaf(sum, scale, acc);
+    }
+    acc = warp_sum(acc);
+    if (lane != 0) return;
+    const int64_t at = t * a.ld_y + row;
+    if (c.epi == Epilogue::AddBf16) {
+        const float old = __bfloat162float(__ushort_as_bfloat16(a.y16[at]));
+        a.y16[at] = __bfloat16_as_ushort(__float2bfloat16_rn(old + acc));
+    } else if (c.epi == Epilogue::Add) a.y[at] += acc;
+    else a.y[at] = acc;
+}
+
+__global__ void int4_kernel(Call c, const uint16_t* act) {
+    pdl_wait();
+    pdl_launch_dependents();
+    int4_product(c, act, (blockIdx.x * blockDim.x + threadIdx.x) >> 5, blockIdx.y, threadIdx.x & 31);
+}
+
+void int4_gemm(const Call& c, const void* act, int T, void* stream) {
+    if (c.n < 1 || c.n > kMaxMatrices || c.epi == Epilogue::SwiGLU || c.act_out || c.K <= 0 || c.K % 256)
+        refuse("invalid INT4_G128 product", c);
+    int rows = 0;
+    for (int i = 0; i < c.n; ++i) {
+        const auto& a = c.m[i];
+        if (!a.w || a.rows <= 0 || a.ld_y < a.rows || a.scale || a.scales || a.row_scales ||
+            (c.epi == Epilogue::AddBf16 ? !a.y16 : !a.y))
+            refuse("invalid INT4_G128 matrix", c);
+        rows += (int) a.rows;
+    }
+    launch_pdl(int4_kernel, dim3((rows + 3) / 4, T), dim3(128), 0, (cudaStream_t) stream, c,
+               static_cast<const uint16_t*>(act));
+    check("window gemm: INT4_G128");
+}
+
 // as dense_ops' block_sum (the same order, so norm_pack matches rms_norm_rows bit for bit)
 __device__ __forceinline__ float block_sum(float v, float* red) {
     const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5, nw = blockDim.x >> 5;
@@ -278,6 +340,7 @@ const Kernel& kernel_for(const Call& c, int nt) {
 }  // namespace
 
 int k_chunk(Format f) {
+    if (f == Format::Int4G128) return 256;
     if (f == Format::F8) return detail::f8(2, 1).ch;   // the fewest warps, the narrowest K an F8 call can take
     Call c{};
     c.fmt = f;
@@ -443,6 +506,10 @@ void norm_pack(const uint16_t* x, const float* w, float eps, int64_t K, int T, v
 void plan_device(int device) { plan_dev.store(device, std::memory_order_relaxed); }
 
 void workspace_need(const Call& c, std::size_t& partial_floats, std::size_t& tickets) {
+    if (c.fmt == Format::Int4G128) {
+        partial_floats = tickets = 0;
+        return;
+    }
     const Plan p = plan_for(c);
     partial_floats = p.ks > 1 ? (size_t) p.ks * kRows * part_rows(c) : 0;
     tickets = p.ks > 1 ? (size_t) p.tiles : 0;
@@ -450,6 +517,7 @@ void workspace_need(const Call& c, std::size_t& partial_floats, std::size_t& tic
 
 void gemm(const Call& c, const void* act, int T, const Workspace& ws, void* stream) {
     if (T <= 0) return;
+    if (c.fmt == Format::Int4G128) return int4_gemm(c, act, T, stream);
     const int groups = (T + kRows - 1) / kRows;
     if (groups > 1 && c.fmt == Format::F8) {   // FP8 slices K inside a block: its row groups run as calls of their own
         for (int r0 = 0; r0 < T; r0 += kRows) {

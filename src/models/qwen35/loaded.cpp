@@ -185,6 +185,22 @@ bool Loaded::plan_load(const model::LoadRequest& req, core::LoadPlan& reads, std
     dense::Options o = run_options(gg, req.max_context, req.sessions, req.spec, req.draft, req.vision, req.kv, req.kv_resident,
                                    req.diag_mtp_drafter);
     o.decode_only = feature_rows_ != 0;
+    const bool int4 = g.moe_type == kTypeInt4G128;
+    if (int4 && !o.decode_only) {
+        err = "qwen35moe: INT4_G128 requires the decode-only feature session";
+        return false;
+    }
+    for (const auto& t : gg.tensors()) {
+        const bool projection = t.name.starts_with("blk.") &&
+            (t.name.ends_with(".attn_qkv.weight") || t.name.ends_with(".attn_gate.weight") ||
+             t.name.ends_with(".ssm_out.weight") || t.name.ends_with(".attn_q.weight") ||
+             t.name.ends_with(".attn_k.weight") || t.name.ends_with(".attn_v.weight") ||
+             t.name.ends_with(".attn_output.weight"));
+        if ((t.type == kTypeInt4G128) != (int4 && projection)) {
+            err = "qwen35moe: unexpected projection format for " + t.name;
+            return false;
+        }
+    }
     if (req.lptune_strength > 0.f) {
         if (moe_ || g.n_layers != 64 || g.n_embd != 5120 || g.gdn_v_heads != 48 ||
             g.gdn_k_heads != 16 || g.gdn_state != 128 || g.gdn_layers() != 48 ||
@@ -618,7 +634,7 @@ bool Loaded::plan_experts(const std::string& path, const dense::Geometry& g, boo
     core::ModelSources srcs;
     if (!file.open(path, err)) return false;
     core::model_sources(file, srcs);
-    layer_bytes_ = (uint64_t) kernels::moe::blob_bytes(g.n_embd, g.moe_ff) * (uint64_t) g.moe_experts;
+    layer_bytes_ = (uint64_t) kernels::moe::blob_bytes(g.n_embd, g.moe_ff, g.moe_type) * (uint64_t) g.moe_experts;
     const uint64_t main_bytes = layer_bytes_ * (uint64_t) g.n_layers, mtp_bytes = mtp ? layer_bytes_ : 0;
     if (srcs.experts.bytes != main_bytes || (mtp && srcs.mtp_experts.bytes != layer_bytes_)) {
         err = "qwen35moe: the pack's experts are " + std::to_string((unsigned long long) srcs.experts.bytes) + " bytes (" +

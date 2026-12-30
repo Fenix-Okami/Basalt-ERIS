@@ -103,6 +103,7 @@ struct BlockDrafter {
 
 struct Geometry {
     int n_layers = 0, n_embd = 0, n_ff = 0, n_vocab = 0;
+    int moe_type = 40;   ///< routed weight type in the experts section
     int moe_experts = 0, moe_used = 0, moe_ff = 0;   ///< routed experts a layer holds, those a token uses, their width (0: dense FFN)
     int n_head = 0, n_kv = 0, head_dim = 0;
     kernels::RopeSpec rope;

@@ -48,7 +48,7 @@ from gguf_writer import GGUFWriter  # noqa: E402
 from model_file import TENSOR_ALIGN, Stream  # noqa: E402
 
 ARCH = "qwen35"
-TYPE_ID = {"F32": 0, "F16": 1, "Q8_0": 8, "BF16": 30, "NVFP4": 40, "F8_E4M3": 44, "NVFP4_PLANES": 45}
+TYPE_ID = {"F32": 0, "F16": 1, "Q8_0": 8, "BF16": 30, "NVFP4": 40, "F8_E4M3": 44, "NVFP4_PLANES": 45, "INT4_G128": 47}
 ROWS_PER_JOB = 1 << 22
 E4M3 = S.fp8_e4m3_table()
 E2M1 = np.array([0, .5, 1, 1.5, 2, 3, 4, 6, -0., -.5, -1, -1.5, -2, -3, -4, -6], np.float64)
@@ -103,7 +103,8 @@ class Tensor:
 
     def expected_bytes(self) -> int:
         n = int(np.prod(self.ne))
-        return {"F32": 4 * n, "BF16": 2 * n, "Q8_0": n // 32 * 34, "NVFP4_PLANES": n // 64 * 36, "F8_E4M3": n}[self.type_name]
+        return {"F32": 4 * n, "BF16": 2 * n, "Q8_0": n // 32 * 34, "NVFP4_PLANES": n // 64 * 36, "F8_E4M3": n,
+                "INT4_G128": n // 128 * 66}[self.type_name]
 
 
 class Plan:
@@ -191,6 +192,8 @@ class Plan:
                 if len(shape) != 3 or shape[1] != 1:
                     raise S.ConvertError(f"{k}: a conv weight of shape {shape}")
                 ne = [shape[2], shape[0]]
+            elif form == "INT4_G128":
+                ne = [shape[0] * 8, shape[1]]  # packed [K / 8, N] words
             elif packed:
                 ne = [cols, shape[0]]
             else:
@@ -865,7 +868,7 @@ def build(a, Job, fingerprint, die, plan_cls=Plan) -> None:
             t = time.time()
             parts, names, scale_n = [], [], {}
             for n, info in plan.tensors.items():
-                if info.type_name in ("Q8_0", "NVFP4_PLANES", "F8_E4M3"):
+                if info.type_name in ("Q8_0", "NVFP4_PLANES", "F8_E4M3", "INT4_G128"):
                     parts.append(Stream(info.expected_bytes(), plan.chunks(n, pool)))
                 else:
                     parts.append(plan.float_bytes(n))
