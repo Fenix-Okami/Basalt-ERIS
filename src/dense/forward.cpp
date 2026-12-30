@@ -196,6 +196,7 @@ model::Result Session::features(const FeatureRows& rows) {
             return fail(std::string("dense feature hidden: ") + cudaGetErrorString(e));
         pend_pos_ = pos;
         pend_T_ = T;
+        if (cells_valid_ == pos) cells_valid_ += T;
         i += T;
     }
     if (rows.logits[0].count || rows.logits[1].count) {
