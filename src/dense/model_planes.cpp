@@ -14,6 +14,34 @@
 
 namespace basalt::dense {
 
+// Q8 planes have the same byte count as Q8_0 blocks. Preserve the blocks only when a prompt can read them.
+static bool plan_q8(Model& m, Linear& l, bool in_place) {
+    const size_t n = l.w ? (size_t) q8_planes_bytes(l.type, l.rows, l.cols) : 0;
+    if (!n) return true;
+    const int rows = (int) l.rows, cols = (int) l.cols;
+    if (in_place) {
+        m.drafter_tmp = std::max(m.drafter_tmp, n);
+        void* w = const_cast<void*>(l.w);
+        m.drafter_steps.push_back([=](void* tmp) {
+            if (core::device_copy(tmp, w, n, cudaMemcpyDeviceToDevice) != cudaSuccess) return false;
+            kernels::wgemm::q8_planes(tmp, rows, cols, w, nullptr);
+            return cudaDeviceSynchronize() == cudaSuccess;
+        });
+    } else {
+        void* p = nullptr;
+        if (cudaMalloc(&p, n) != cudaSuccess) return false;
+        m.owned.push_back(p);
+        const void* w = l.w;
+        m.drafter_steps.push_back([=](void*) {
+            kernels::wgemm::q8_planes(w, rows, cols, p, nullptr);
+            return true;
+        });
+        l.w = p;
+    }
+    l.type = kTypeQ8P;
+    return true;
+}
+
 // The block drafter as decode windows run it, on the window gemm: q, o, gate, up and down rounded to NVFP4 planes in place
 // and the convolutions repacked to Q8 planes in place (prompt chunks never read them); k and v (NVFP4) and the feature
 // projection (Q8 planes), which prompt chunks read as blocks, get copies.  Then the window gemm's workspace grows to its
@@ -28,35 +56,8 @@ bool decode_drafter(Model& m, std::string& err) {
     size_t& tmp_bytes = m.drafter_tmp;
     auto q8 = [](const Linear& l) { return l.type == 8 && l.cols % 256 == 0 && l.rows > 0; };
     auto bytes = [](const Linear& l) { return (size_t) l.rows * (size_t) l.cols / 32 * 34; };
-    auto in_place = [&](Linear& l) -> bool {
-        if (!q8(l)) return true;
-        const size_t n = bytes(l);
-        tmp_bytes = std::max(tmp_bytes, n);
-        void* w = const_cast<void*>(l.w);
-        const int rows = l.rows, cols = l.cols;
-        steps.push_back([=](void* tmp) {
-            if (basalt::core::device_copy(tmp, w, n, cudaMemcpyDeviceToDevice) != cudaSuccess) return false;
-            kernels::wgemm::q8_planes(tmp, rows, cols, w, nullptr);
-            return cudaDeviceSynchronize() == cudaSuccess;
-        });
-        l.type = kTypeQ8P;
-        return true;
-    };
-    auto copy = [&](Linear& l) -> bool {
-        if (!q8(l)) return true;
-        void* p = nullptr;
-        if (cudaMalloc(&p, bytes(l)) != cudaSuccess) return false;
-        m.owned.push_back(p);
-        const void* w = l.w;
-        const int rows = l.rows, cols = l.cols;
-        steps.push_back([=](void*) {
-            kernels::wgemm::q8_planes(w, rows, cols, p, nullptr);
-            return true;
-        });
-        l.w = p;
-        l.type = kTypeQ8P;
-        return true;
-    };
+    auto in_place = [&](Linear& l) { return plan_q8(m, l, true); };
+    auto copy = [&](Linear& l) { return plan_q8(m, l, false); };
     // The drafter's big products (gate, up, down, q, o) in NVFP4 planes, rounded from its Q8_0 at load: the drafts' precision
     // only (every draft is verified exactly, so the output does not change); about half the bytes a pass reads.
     auto to_fp4 = [&](Linear& l) -> bool {
@@ -156,8 +157,7 @@ bool decode_drafter(Model& m, std::string& err) {
 }
 
 // A routed-expert model's dense matrices (Q8_0 blocks, which prompt chunks read through MMQ) as Q8 planes on the window gemm for
-// decode windows, which it reads in a fraction of MMQ's time: copies, made once the weights have landed (attach_drafter).  Other
-// models read the weights as they are.
+// decode windows, made once the weights have landed (attach_drafter). Other models read the weights as they are.
 bool decode_planes(Model& m, std::string& err) {
     if (m.g.moe_experts > 0) {   // each routed-expert layer's blob addresses, for the decode windows' expert plans
         const size_t E = (size_t) m.g.moe_experts, blob = kernels::moe::blob_bytes(m.g.n_embd, m.g.moe_ff);
@@ -187,24 +187,7 @@ bool decode_planes(Model& m, std::string& err) {
     namespace wg = kernels::wgemm;
     std::vector<std::function<bool(void*)>>& steps = m.drafter_steps;
     bool ok = true;
-    auto conv = [&](Linear& l) {
-        const size_t n = l.w ? (size_t) q8_planes_bytes(l.type, l.rows, l.cols) : 0;
-        if (n == 0) return;
-        void* p = nullptr;
-        if (cudaMalloc(&p, n) != cudaSuccess) {
-            ok = false;
-            return;
-        }
-        m.owned.push_back(p);
-        const void* w = l.w;
-        const int rows = l.rows, cols = l.cols;
-        steps.push_back([=](void*) {
-            kernels::wgemm::q8_planes(w, rows, cols, p, nullptr);
-            return true;
-        });
-        l.w = p;
-        l.type = kTypeQ8P;
-    };
+    auto conv = [&](Linear& l) { ok = ok && plan_q8(m, l, m.o.decode_only); };
     auto layer = [&](Layer& L) {
         for (Linear* l : {&L.qkv, &L.z, &L.out, &L.q, &L.k, &L.v, &L.o, &L.gate, &L.up, &L.down}) conv(*l);
     };

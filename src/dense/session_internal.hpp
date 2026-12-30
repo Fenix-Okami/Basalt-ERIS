@@ -68,6 +68,7 @@ public:
     Result draft_end(int32_t* ids, float* conf, int max_n, int& n, const DraftNeed&) override;
     // session_decode.cpp
     Result decode_window(const model::DecodeRequest& r) override;
+    Result features(const FeatureRows& rows);
 
     int batch_rows() const override { return m_.rows; }
     Result decode_kept(model::ModelSession* const* sessions, const int* kept, int n) override;
@@ -79,7 +80,7 @@ protected:
     // session's stream, each session draws from its own logits
 
     const char* batch_name() const override { return m_.o.arch.c_str(); }
-    bool batch_ready() const override { return max_window() <= kernels::kSegMaxT; }   // the segmented kernels' rows, not the verify window's
+    bool batch_ready() const override { return !m_.o.decode_only && max_window() <= kernels::kSegMaxT; }
     int64_t batch_context() const override { return m_.o.max_context; }
     model::BatchShared& batch_shared() override { return m_.batch; }
     cudaStream_t batch_stream() const override { return st_.stream; }

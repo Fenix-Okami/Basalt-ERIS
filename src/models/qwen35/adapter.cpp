@@ -11,12 +11,12 @@ namespace {
 
 class Adapter final : public model::ModelAdapter {
 public:
-    explicit Adapter(bool moe) : moe_(moe) {}
+    explicit Adapter(bool moe, int feature_rows = 0) : moe_(moe), feature_rows_(feature_rows) {}
     const char* arch() const override { return moe_ ? "qwen35moe" : "qwen35"; }
     std::string validate(const GgufFile& g) const override { return validate_meta(g); }
     model::ModelDesc describe(const GgufFile& g) const override { return describe_meta(g); }
 
-    std::unique_ptr<model::LoadedModel> make_model() const override { return std::make_unique<Loaded>(); }
+    std::unique_ptr<model::LoadedModel> make_model() const override { return std::make_unique<Loaded>(feature_rows_); }
     void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& out) const override { qwen35::plan_memory(ask, out); }
 
     model::TokenizerSpec tokenizer_spec() const override { return {"tokenizer.ggml.tokens", "qwen"}; }
@@ -138,12 +138,13 @@ private:
         return t != nullptr && (t->get("mtp.fc.weight") != nullptr || t->get("dflash.fc.0.weight") != nullptr);
     }
     bool moe_;
+    int feature_rows_;
 };
 
 }  // namespace
 
 std::unique_ptr<model::ModelAdapter> make_adapter() { return std::make_unique<Adapter>(false); }
-std::unique_ptr<model::ModelAdapter> make_moe_adapter() { return std::make_unique<Adapter>(true); }
+std::unique_ptr<model::ModelAdapter> make_moe_adapter(int feature_rows) { return std::make_unique<Adapter>(true, feature_rows); }
 
 }  // namespace basalt::models::qwen35
 

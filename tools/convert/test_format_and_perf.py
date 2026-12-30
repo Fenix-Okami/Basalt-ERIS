@@ -311,6 +311,14 @@ class BitExactPerfParityTest(unittest.TestCase):
         np.testing.assert_array_equal(S.q2_0(x), _ref_q2_0(x))
         np.testing.assert_array_equal(S.q2_0(np.empty(0, dtype=np.float32)), np.empty(0, dtype=np.uint8))
 
+    def test_q8_0_underflowing_scale_never_inverts_to_infinity(self):
+        x = np.zeros((3, 32), dtype=np.float32)
+        x[0, :2] = [1e-38, -1e-38]
+        x[1, 0] = 127 * 2.0**-128
+        x[2] = np.arange(32)
+        with np.errstate(over="raise", invalid="raise", divide="raise"):
+            self.assertEqual(S.q8_0(x), bytes(68) + _ref_q8_0(x[2]))
+
     def test_q8_0_bit_exact_across_chunks_and_edges(self):
         rng = np.random.default_rng(43)
         # > 4096 blocks so multi-chunk path runs

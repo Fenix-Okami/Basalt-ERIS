@@ -21,6 +21,7 @@ static std::vector<int32_t> history_by_ancestor(const kernels::DraftTree& tree, 
 }
 
 Result Session::decode_window(const model::DecodeRequest& r) {
+    if (m_.o.decode_only) return fail("a feature session only accepts feature rows");
     if (r.n_tokens < 1 || r.n_tokens > kWindow) return fail(m_.o.arch + ": a decode window of " + std::to_string(r.n_tokens) + " rows");
     if (r.pos + r.n_tokens > m_.o.max_context) return fail(m_.o.arch + ": the window passes the context");
     if (Result b = kv_back(r.pos + r.n_tokens); !b.ok()) return b;

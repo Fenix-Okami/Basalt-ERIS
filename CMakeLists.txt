@@ -27,6 +27,10 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 option(BUILD_TESTING "Build the tests and parity programs" OFF)
+option(BASALT_BUILD_DRAMA3 "Build the Drama 3 backbone shared library" OFF)
+if(BASALT_BUILD_DRAMA3)
+  set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+endif()
 option(BASALT_BUILD_BENCH "Build microbenchmark executables when BUILD_TESTING is ON" OFF)
 # Covers the project's own C++ and CUDA sources only; off by default so a newer compiler's new warning cannot break a user build.
 option(WERROR "Treat compiler warnings as errors" OFF)
@@ -122,6 +126,9 @@ include(${CMAKE_CURRENT_LIST_DIR}/cmake/python_env.cmake)
 
 # BASALT_MODELS: which models this build contains (all by default).
 include(${CMAKE_CURRENT_LIST_DIR}/cmake/models.cmake)
+if(BASALT_BUILD_DRAMA3 AND NOT BASALT_MODEL_QWEN35MOE)
+  message(FATAL_ERROR "BASALT_BUILD_DRAMA3 requires qwen35moe in BASALT_MODELS")
+endif()
 include(${CMAKE_CURRENT_LIST_DIR}/cmake/flag_table.cmake)
 
 # The application manifest, for every program that names a file path in its command line. Windows decodes argv and

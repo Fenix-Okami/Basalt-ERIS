@@ -82,7 +82,18 @@ class MoePlan(Q.Plan):
         self.n_expert, self.ff, self.hidden = int(tc["num_experts"]), int(tc["moe_intermediate_size"]), int(tc["hidden_size"])
         if int(tc["num_experts_per_tok"]) > self.n_expert or int(tc.get("shared_expert_intermediate_size", 0)) != self.ff:
             raise S.ConvertError("config.json: the routed and shared experts differ in width, which the pack does not hold")
-        n_layers = int(tc["num_hidden_layers"])
+        self.n_layers = int(tc["num_hidden_layers"])
+        self._read_experts(ck)
+        super().__init__(ck, head)
+        if self.ff % 64 or self.hidden % 64:
+            raise S.ConvertError("NVFP4 expert rows must be whole 64-value blocks")
+        mats = (self.ff, self.hidden), (self.ff, self.hidden), (self.hidden, self.ff)
+        raw = sum(r * S.nvfp4_row_bytes(c) for r, c in mats) + S.NVFP4_TAIL
+        self.blob = -(-raw // BLOB_ALIGN) * BLOB_ALIGN
+        self.pad = self.blob - raw
+
+    def _read_experts(self, ck):
+        n_layers, tc = self.n_layers, ck.text
         for layer, prefix in [(l, f"{LAYER_PREFIX}{l}.") for l in range(n_layers)] + \
                 ([(n_layers, MTP_PREFIX)] if int(tc.get("mtp_num_hidden_layers", 0)) == 1 else []):
             names = tuple(prefix + k for k in EXPERT_KEYS)
@@ -96,18 +107,10 @@ class MoePlan(Q.Plan):
             ck.need(names[0], "BF16", (self.n_expert, 2 * self.ff, self.hidden))
             ck.need(names[1], "BF16", (self.n_expert, self.hidden, self.ff))
             self.experts[layer] = names
-        super().__init__(ck, head)
-        if self.ff % 64 or self.hidden % 64:
-            raise S.ConvertError("NVFP4 expert rows must be whole 64-value blocks")
-        mats = (self.ff, self.hidden), (self.ff, self.hidden), (self.hidden, self.ff)
-        raw = sum(r * S.nvfp4_row_bytes(c) for r, c in mats) + S.NVFP4_TAIL
-        self.blob = -(-raw // BLOB_ALIGN) * BLOB_ALIGN
-        self.pad = self.blob - raw
-        self.n_layers = n_layers
 
     def make_kv(self, name):
         tc = self.ck.text
-        kv = Q.model_kv(self.ck, name, ARCH)
+        kv = Q.model_kv(self.ck, name, ARCH, vision=self.HAS_VISION)
         A = ARCH + "."
         kv.pop(A + "feed_forward_length", None)
         kv.update({
@@ -158,9 +161,12 @@ class MoePlan(Q.Plan):
         return {"experts": {
             "format": "nvfp4", "count": self.n_expert, "used": int(self.ck.text["num_experts_per_tok"]), "ff": self.ff,
             "blob_bytes": self.blob, "layers": len(main), "mtp_layers": len(mtp),
-            "source": "the checkpoint's BF16 mlp.experts.gate_up_proj (gate rows, then up) and down_proj, rounded once: per "
-                      "matrix the tensor scale amax / (6 x 448), per 16 values the UE4M3 scale of least squared error among "
-                      "half to four times amax / 6, E2M1 to nearest"}}
+            "source": self.expert_source()}}
+
+    def expert_source(self):
+        return ("the checkpoint's BF16 mlp.experts.gate_up_proj (gate rows, then up) and down_proj, rounded once: per "
+                "matrix the tensor scale amax / (6 x 448), per 16 values the UE4M3 scale of least squared error among "
+                "half to four times amax / 6, E2M1 to nearest")
 
 
 def build(a, Job, fingerprint, die) -> None:

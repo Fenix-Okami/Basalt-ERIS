@@ -1,5 +1,7 @@
 # Qwen3.6-35B-A3B pack
 
+For the Fish Audio model that shares this backbone layout, see [Drama 3 backbone conversion](drama3.md).
+
 `Qwen3.6-35B-A3B-NVFP4.basalt` (21.1 GiB) is built directly from the official BF16 safetensors checkpoint ([Qwen/Qwen3.6-35B-A3B](https://huggingface.co/Qwen/Qwen3.6-35B-A3B), revision `345d467b`):
 
 ```sh

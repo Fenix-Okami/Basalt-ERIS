@@ -15,6 +15,7 @@
     python3 tools/convert/convert.py --checkpoint DEEPSEEK_V41_DIR --out MODEL.basalt [--stream-shards] [--name NAME] [--workers N] [--force]
     python3 tools/convert/convert.py --checkpoint QWEN4_MOE_DIR --out MODEL.basalt [--name NAME] [--workers N] [--force]
     python3 tools/convert/convert.py --checkpoint QWEN35_DIR --out MODEL.basalt [--drafter DFLASH2_DIR] [--head nvfp4] [--name NAME] [--workers N] [--force]
+    python3 tools/convert/convert.py --checkpoint DRAMA3_DIR (--dry-run | --out BACKBONE.basalt) [--name NAME] [--workers N] [--force]
     python3 tools/convert/convert.py --checkpoint INKLING2_DIR --out MODEL.basalt [--dflash2 DFLASH2_DIR] [--trunk bf16] [--name NAME] [--workers N] [--force]
     python3 tools/convert/convert.py --checkpoint ERNIE55_DIR --out MODEL.basalt [--name NAME] [--workers N] [--force]
     python3 tools/convert/convert.py --gguf NEMOCHONK.gguf --hf-dir MISTRAL5_DIR --out MODEL.basalt [--no-vision] [--workers N]
@@ -718,7 +719,8 @@ def main():
                     help="copy PACK with its Q8_0 dense projections requantized to Q6_K")
     ap.add_argument("--checkpoint", metavar="DIR",
                     help="an NVFP4, FP4-Local, or ERNIE-5.5 safetensors checkpoint: with --sections-from, the language model is read from it; "
-                         "with --requant-dense-q6k, the BF16 projections; alone, a whole qwen35, inkling2, or ernie55 pack")
+                         "with --requant-dense-q6k, the BF16 projections; alone, a whole qwen35, inkling2, or ernie55 "
+                         "pack, or a Drama 3 backbone")
     ap.add_argument("--dense-q8-0", action="store_true",
                     help="with --sections-from and --checkpoint or --exl3: Q8_0 projections instead of Q6_K")
     ap.add_argument("--stream-shards", action="store_true",
@@ -751,7 +753,8 @@ def main():
                     help="with a gemma4 --checkpoint: the MLP's projections as NVFP4 (the attention's stay FP8)")
     ap.add_argument("--force", action="store_true", help="overwrite --out")
     ap.add_argument("--dry-run", action="store_true",
-                    help="with --gguf (except inkling2): print every section's offset and size without writing the output pack")
+                    help="with --gguf (except inkling2): print section offsets and sizes; with a Drama 3 checkpoint: "
+                         "check backbone geometry, tensors and tokenizer and report weight sizes without packing")
     a = ap.parse_args()
     if a.vision_from and not Path(a.vision_from).is_dir():
         ap.error(f"missing input: {a.vision_from}")
@@ -852,6 +855,18 @@ def main():
         ap.error("--dfly takes --into and --undo-dir, or --nvfp4")
     if a.dense_q6k and not a.nvfp4:
         ap.error("--dense-q6k needs --nvfp4")
+    if a.checkpoint and checkpoint_model_type(Path(a.checkpoint)) == "fish_omni":
+        if (a.gguf or a.mmproj or a.mtp_source or a.mtp_dense or a.draft_vocab or a.dense_q8_0 or a.drafter
+                or a.dflash2 or a.head or a.trunk or a.experts_mxfp8 or a.mlp_nvfp4 or a.head_i8 or a.dense_i8
+                or a.ple_q or a.expert_stats or a.compat_bf16 or a.no_vision or a.sections_from or a.stream_shards
+                or a.requant_dense_q6k or a.verify or a.exl3 or a.expert_device != "cpu" or a.workers < 1
+                or a.nvfp4 or a.dspark or a.ignore_meta or a.hf_dir or a.hc_fp8 or a.one_copy
+                or a.expert_batch != ap.get_default("expert_batch") or a.dense_i8_scale != ap.get_default("dense_i8_scale")
+                or (not a.out and not a.dry_run)):
+            ap.error("a Drama 3 backbone takes --checkpoint, --dry-run or --out, --name, --workers and --force")
+        import checkpoint_drama3
+        checkpoint_drama3.build(a, Job, fingerprint, die)
+        return
     if a.verify and a.checkpoint and not a.gguf:   # a pack built from Mistral's or Meta's release: repeat its conversion
         glimmer = checkpoint_model_type(Path(a.checkpoint)) == "muse_glimmer"
         if a.out or a.sections_from or a.dspark or a.dflash2 or (a.drafter and not glimmer):

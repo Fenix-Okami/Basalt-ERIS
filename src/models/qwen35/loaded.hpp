@@ -42,6 +42,7 @@ void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p);
 
 class Loaded final : public model::LoadedModel, private model::PeerHooks, private model::SplitHooks {
 public:
+    explicit Loaded(int feature_rows = 0) : feature_rows_(feature_rows) {}
     // loaded.cpp
     ~Loaded() override;
 
@@ -97,6 +98,7 @@ private:
     void* embd_dev_ = nullptr;
     int embd_dev_id_ = -1;
     bool moe_ = false;                   // the pack is qwen35moe: routed-expert layers
+    int feature_rows_ = 0;
     uint8_t* experts_dev_ = nullptr;     // every layer's routed experts (the drafter layer's after them)
     uint64_t layer_bytes_ = 0;           // one layer's
     core::LoadPlan plan_;                // the model's reads, for the start's one pass

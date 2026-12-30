@@ -142,6 +142,8 @@ struct Options {
     uint64_t gpu_weight_bytes = 0;      ///< the weights the adapter put on the main card (its "GiB on the GPU" load figure, no KV cache)
     std::vector<uint64_t> layer_bytes;  ///< each layer's weight bytes in the pack (the server's weight map; empty: none)
     bool vision = false;                ///< requests may carry images
+    bool decode_only = false;           ///< every row uses a decode window, so prompt weight layouts can be overwritten
+    int input_tokens = 0;               ///< original embedding count when a feature model loads a smaller output head
     bool kv_int8 = false;               ///< the attention layers' K/V as int8 codes with a scale per 64 values
     bool kv_fp4 = false;                ///< with kv_int8: NVFP4 codes in those buffers instead (kernels::KvInt8::fp4)
     bool kv_k8v5 = false;               ///< rotated Q8_0 K + rotated Q5_1 V blocks (kernels::KvInt8::k8v5)
@@ -181,6 +183,20 @@ ModelPtr make_model(const Geometry& g, const Weights& w, const Options& o, std::
 /// (the block drafter's planes and copies).
 bool attach_drafter(Model& m, std::string& err);
 std::unique_ptr<model::ModelSession> make_session(Model& m, std::string& err);
+/// One or more single-row windows for a prediction module. Supply host tokens or FP32 embeddings.
+/// Return every normalized hidden row and up to two ranges of the last row's resident FP8 head.
+struct FeatureRows {
+    int64_t pos = 0;
+    int count = 0;
+    const int32_t* tokens = nullptr;
+    const float* embeddings = nullptr;
+    float* hidden = nullptr;
+    struct Slice { int first = 0, count = 0; float* dest = nullptr; };
+    Slice logits[2]{};
+    bool device = false;    ///< all floats in device memory, ordered on the caller's CUDA stream
+    void* stream = nullptr;
+};
+model::Result decode_features(model::ModelSession& session, const FeatureRows& rows);
 /// With the KV pool, once every session is made: the prompt workspaces placed, then the pool sized from the device memory
 /// left past `reserve` bytes and the spare the batch windows' graphs take; it holds one session of the whole context and the
 /// floor --kv-pool asks for the slots asked (kv_floor_shape) beside their graphs, or fails (core::kv_pool_context_refusal,

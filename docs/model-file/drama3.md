@@ -1,0 +1,123 @@
+# Drama 3 speech backbone
+
+The experimental `basalt-drama3` shared library runs the Fish Audio Drama 3 language backbone
+and semantic output head on one GPU. A calling application supplies Fish's tokenizer, codebook
+decoder and waveform codec. Keep the backbone pack out of the chat catalog and community benchmarks.
+The shape lookup in `src/models/registry_table.cpp` identifies these dimensions as Qwen3.6-35B-A3B.
+The pack's own `fish_omni.backbone_only` flag distinguishes it.
+
+## Convert
+
+Use the [Fish Audio release](https://huggingface.co/fishaudio/drama-3/tree/9718202c34c295af2c12a665b715f2669797a2c3)
+with its 15 safetensors shards, configuration, tokenizer files and license in one directory.
+The converter reads the checkpoint directly on the CPU. The dry run checks tensor descriptions,
+model geometry and tokenizer IDs. It does not quantize the experts or create a pack.
+
+```sh
+python tools/convert/convert.py --checkpoint drama-3 --dry-run
+python tools/convert/convert.py --checkpoint drama-3 --out Drama-3-Backbone-NVFP4.basalt --workers 8
+```
+
+The converted file is about 19.8 GiB. Retain the original checkpoint for the codebook decoder,
+tokenizer and codec. The Qwen MoE loader places all routed experts on one GPU.
+
+## Build
+
+Use the [Basalt build prerequisites](../building.md). From a configured compiler shell, choose a
+separate build folder and enable the shared library. The normal build leaves this target off.
+
+```sh
+cmake -S . -B build-drama3 -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES=89 -DBASALT_MODELS=qwen35moe -DBASALT_BUILD_DRAMA3=ON -DBUILD_TESTING=ON -DBASALT_PYTHON_ENV=OFF
+cmake --build build-drama3 --parallel 12 --target basalt-drama3 qwen35_drama3_pack_test qwen35_drama3_session_test
+```
+
+The Ninja build produces `build-drama3/basalt-drama3.dll` on Windows or
+`build-drama3/libbasalt-drama3.so` on Linux. Point the client at that file or copy it to the client's
+native library directory after closing its previous session. If using the local `eris` preset in
+an x64 Visual Studio developer shell, replace `-S . -B build-drama3 -G Ninja` with
+`--preset eris -B build-drama3` in the configure command to select the local toolkit.
+
+## Reused components
+
+The converter dispatches `fish_omni` to `checkpoint_drama3.DramaPlan`, derived from the
+[Qwen3.6 MoE converter](qwen36-35b-a3b.md). The existing `qwen35moe` adapter reads the hybrid
+stack of 30 Gated DeltaNet layers and 10 full-attention layers. All 32 rotary pairs use the
+sequence position. The router selects 8 of 256 experts per layer alongside the shared expert.
+
+The input uses separate gate, up and down matrices with one FP32 scale per 128 × 128 block
+of FP8 weights. The existing checkpoint reader dequantizes these blocks before the NVFP4
+packer rounds them. The Qwen loader expects a 1,769,616-byte stride per expert including
+scales and padding. NVFP4 describes the stored experts. The pack keeps BF16 embeddings,
+Q8_0 projections and the full 252,288-row FP8 output head with per-row scales.
+
+The shared library processes every row through the same one-row decode graph, including the
+prompt. It uses the existing W4A16 expert path and a fixed FP16 KV cache. Since this session
+never runs prompt chunks, it can rearrange Q8 blocks into decode planes in place, omit the grouped
+prompt workspace and reserve scratch for the narrowest decode tile. Ordinary chat sessions retain
+both weight layouts and the full head. The speech session keeps the full input embedding vocabulary
+but loads only the final 8192 FP8 output rows and their scales. That size preserves the full head's
+reduction order. The client sees only the 4097 requested scores.
+
+## Speech pipeline
+
+The [C interface](../../include/basalt/models/qwen35/drama3.h) accepts contiguous arrays. Serialize
+access to each handle. Calls with host arrays finish synchronously.
+
+1. Call `drama3_open(pack, context, device)` with the UTF-8 path, room for the entire prompt and
+   generated frames, and a CUDA ordinal. A null result indicates failure.
+2. Start a sequence with `drama3_prefill` on `n` int32 token IDs or `drama3_prefill_embeddings` on
+   float32 rows of shape `[n, 2048]`. For reference speech the caller composes the audio and text
+   embeddings. Both functions clear the previous sequence and return `[n, 2048]` float32 hidden
+   states after final normalization, plus the last row's raw float32 scores.
+3. Score element zero is EOS (248046). Elements 1 through 4096 are the contiguous semantic IDs
+   248099 through 252194. The caller samples a token, predicts the remaining codebooks, and
+   supplies one complete 2048-value float32 embedding to `drama3_step`. Each step returns one
+   normalized hidden row and the next score vector. Stop at EOS or the chosen frame limit.
+4. Check each prefill and step for a nonzero return. Read `drama3_error()` on the calling thread
+   before the next operation. Always release the handle with `drama3_close`.
+
+### CUDA buffers
+
+Use `drama3_prefill_embeddings_cuda` and `drama3_step_cuda` for the same FP32 shapes entirely in
+CUDA memory. Pass device pointers for all floats and append the caller's `cudaStream_t` as a
+`void*` argument. Null selects the default stream. Use the same CUDA device as the session.
+For PyTorch, use contiguous tensors' `data_ptr()` and `torch.cuda.current_stream().cuda_stream`.
+The input must be finite. The device path skips host readback and finite-value validation.
+
+Zero indicates that the work was queued. CUDA events order the decoder after preceding work on the
+caller stream and its outputs before subsequent work on that stream. Keep the arrays alive through
+the dependency. Check asynchronous errors when synchronizing the caller stream. The session advances
+its position on the CPU and replays its own CUDA graph. Call the library outside graph capture.
+An external codebook graph can replay between calls on the same stream.
+
+The caller decodes the sequence of audio codes into a waveform. The library does not load the
+audio modules, run a server, or start a text drafter. See [Fish's model](https://github.com/fishaudio/fish-speech/blob/0f8a12e8a651062fdee9c33a894bdccd3a8513f1/fish_speech/models/text2semantic/fish_omni/model.py)
+for feedback composition.
+
+## Validate
+
+Run the CPU fixture with `python tools/convert/test_checkpoint_drama3.py`. With
+`BUILD_TESTING=ON` and the Qwen MoE adapter enabled, build `qwen35_drama3_pack_test` and
+pass the pack path as its argument. CTest uses `BASALT_DRAMA3_PACK` and skips without a path.
+This host check opens the pack and validates the adapter description, rotary layout, expert
+stride, tensor count and semantic range. It does not start an inference session.
+
+On an idle GPU run `qwen35_drama3_session_test` with the pack path, or set `BASALT_DRAMA3_PACK`
+and run `ctest --test-dir build-drama3 -R qwen35_drama3 --output-on-failure`. The session test
+checks the first semantic prediction, reset, context bounds, malformed inputs and five cached
+steps against a full token-ID prompt. It checks CUDA buffers on a default and a nonblocking stream.
+
+For a numerical comparison, use [Fish's prompt builder](https://github.com/fishaudio/fish-speech/blob/0f8a12e8a651062fdee9c33a894bdccd3a8513f1/fish_speech/models/text2semantic/fish_omni/generate.py)
+and encode each segment separately. Compare the final hidden state and first-frame scores
+for the 4,096 semantic IDs (248099 through 252194) plus EOS (248046). Comparing both sets
+of weights in the same reference implementation isolates conversion error.
+
+On an RTX 4090 at a 450 W power limit with 512 positions, the 23-token “Hello.” fixture and
+the float32 CPU reference for the same pack both ranked 250147 first. All ten highest-scoring
+IDs agreed as a set. The final hidden cosine was 0.999857 and the CPU-to-GPU KL divergence
+was 0.000456 nats. All 23 hidden rows and all 4097 final scores matched exactly between the
+token prompt and 18 embedded rows followed by five cached steps on the host and with CUDA buffers.
+The measured increase in GPU memory from before loading to after prefill fell from 19,935 MiB to
+19,226 MiB when using the smaller resident head and decode workspace. These were separate runs
+on Windows with the same pack. This fixture checks the backbone only. Test the full speech pipeline
+separately with the audio modules loaded.

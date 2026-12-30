@@ -114,6 +114,14 @@ class Plan:
     RULES, GLOBALS = LAYER, GLOBAL      # the layer tensors (after `layers.N.`) and the global ones
     V_HEADS = S.GDN_V_HEADS             # the GDN value heads the checkpoint has
     DENSE = True                        # a dense FFN: the checkpoint has no experts
+    HAS_VISION = True
+    SOURCE_FORMATS = {
+        "nvfp4": "NVFP4_PLANES: weight / weight_packed (E2M1 pairs) as stored, then weight_scale (UE4M3 per "
+                 "16) in 128-row x 4-group tiles, unchanged; weight_scale_2, or 1 / weight_global_scale "
+                 "(FP32, rounded once), as <name>.scale; input_scale / input_global_scale unused",
+        "fp8": "weight (E4M3 codes) kept as stored, rows / columns in the GGUF head order; weight_scale as "
+               "<name>.scale; input_scale unused (activations get a scale per row at run time)",
+    }
 
     def keys(self, ck: C.Checkpoint):
         """The checkpoint tensors this plan maps, in order."""
@@ -492,7 +500,7 @@ def nvfp4_scale_tiles(sc: np.ndarray) -> np.ndarray:
 
 
 # ------------------------------------------------------------------ metadata
-def model_kv(ck: C.Checkpoint, name: str | None, arch: str = ARCH, split: str = C.QWEN35_HF_SPLIT) -> dict:
+def model_kv(ck: C.Checkpoint, name: str | None, arch: str = ARCH, split: str = C.QWEN35_HF_SPLIT, *, vision=True) -> dict:
     c, tc = ck.config, ck.text
     A = arch + "."
     d = ck.dir
@@ -545,9 +553,7 @@ def model_kv(ck: C.Checkpoint, name: str | None, arch: str = ARCH, split: str = 
         A + "attention.recurrent_layers": [k == "linear_attention" for k in kinds],
         A + "full_attention_interval": int(tc["full_attention_interval"]),
         A + "nextn_predict_layers": int(tc.get("mtp_num_hidden_layers", 0)),
-        A + "image_token_id": int(c["image_token_id"]),
-        A + "video_token_id": int(c["video_token_id"]),
-        A + "vision_start_token_id": int(c["vision_start_token_id"]),
+        **({A + k: int(c[k]) for k in ("image_token_id", "video_token_id", "vision_start_token_id")} if vision else {}),
         "general.file_type": 40,
         "general.quantization_version": 2,
     })
@@ -858,12 +864,13 @@ def build(a, Job, fingerprint, die, plan_cls=Plan) -> None:
                 names.append(n)
             offs = w.add_parts("gguf", parts, TENSOR_ALIGN)
             job._report("gguf", w.entries[-1][2], time.time() - t)
-            mp = pathlib.Path(tmp) / "mmproj.gguf"
-            mmproj(ck, mp, name)
-            job.file("vision/mmproj", mp)
-            tv = pathlib.Path(tmp) / "text_vocab.gguf"
-            text_vocab(kv, tv)
-            job.file("vision/text_vocab", tv)
+            if plan.HAS_VISION:
+                mp = pathlib.Path(tmp) / "mmproj.gguf"
+                mmproj(ck, mp, name)
+                job.file("vision/mmproj", mp)
+                tv = pathlib.Path(tmp) / "text_vocab.gguf"
+                text_vocab(kv, tv)
+                job.file("vision/text_vocab", tv)
             extra = plan.write_sections(job, w, pool)
             tens = {}
             every = dict(plan.tensors, **(drafter.tensors if drafter else {}))
@@ -885,17 +892,17 @@ def build(a, Job, fingerprint, die, plan_cls=Plan) -> None:
                 "tensors": tens,
                 "license": {"name": LICENSE.get(lic, lic)},
                 **extra,
-                "vision": {"projector": "qwen3vl_merger", "source": "the checkpoint's BF16 vision tower"},
-                "mtp": {"layers": int(ck.text.get("mtp_num_hidden_layers", 0)), "source": "the checkpoint's BF16 mtp.*, Q8_0"},
+                **({"vision": {"projector": "qwen3vl_merger", "source": "the checkpoint's BF16 vision tower"}}
+                   if plan.HAS_VISION else {}),
+                **({"mtp": {"layers": int(ck.text.get("mtp_num_hidden_layers", 0)), "source": "the checkpoint's BF16 mtp.*, Q8_0"}}
+                   if "mtp.fc.weight" in plan.GLOBALS else {}),
                 **({"dflash": {"source": pathlib.Path(a.drafter).name, "files": [source_entry(p) for p in drafter.files],
                                "form": "projections Q8_0 from BF16, norms and conv base kernels F32, selector BF16"}}
                    if drafter else {}),
                 "checkpoint": {
                     "dir": pathlib.Path(a.checkpoint).name,
                     "config_sha256": hashlib.sha256((ck.dir / "config.json").read_bytes()).hexdigest(),
-                    "nvfp4": "NVFP4_PLANES: weight / weight_packed (E2M1 pairs) as stored, then weight_scale (UE4M3 per "
-                             "16) in 128-row x 4-group tiles, unchanged; weight_scale_2, or 1 / weight_global_scale "
-                             "(FP32, rounded once), as <name>.scale; input_scale / input_global_scale unused",
+                    **plan.SOURCE_FORMATS,
                     **({"nvfp4_bf16": "NVFP4 a / b projections: their values rounded once to BF16"}
                        if any(t_.packed and t_.form == "BF16" for t_ in plan.tensors.values()) else {}),
                     **({"bf16_to_nvfp4": "BF16 " + ", ".join(n for n, t_ in plan.tensors.items() if t_.form == "FP4Q") +
@@ -905,8 +912,6 @@ def build(a, Job, fingerprint, die, plan_cls=Plan) -> None:
                     **({"bf16_to_fp8": "BF16 " + ", ".join(plan.row_scale) + ": F8_E4M3 rows, each row's FP32 scale "
                                        "its amax / 448 as <name>.scale (F32 [rows]), E4M3 codes to nearest"}
                        if plan.row_scale else {}),
-                    "fp8": "weight (E4M3 codes) kept as stored, rows / columns in the GGUF head order; weight_scale as "
-                           "<name>.scale; input_scale unused (activations get a scale per row at run time)",
                     "bf16_projections": "Q8_0 (ggml reference rounding)",
                     "transforms": {k: METHODS[k] for k in used}},
             }

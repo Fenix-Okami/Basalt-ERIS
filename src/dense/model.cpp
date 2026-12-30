@@ -94,9 +94,13 @@ int64_t widest_input(const Geometry& g) {
     const size_t AQ = (size_t) g.n_head * g.head_dim;
     return (int64_t) std::max<size_t>({(size_t) g.n_embd, (size_t) g.n_ff, (size_t) g.value_width(), AQ, 2 * (size_t) g.n_embd});
 }
+// Even a single-row decoder needs one complete window product group.
+size_t window_groups(int rows) {
+    return (rows + kernels::wgemm::kRows - 1) / kernels::wgemm::kRows;
+}
 // a window's activation buffers for the widest input: the window gemm's bf16 rows, MMQ's q8_1 rows
 size_t act_slot(const Geometry& g, int rows) {
-    return (kernels::wgemm::act_bytes(widest_input(g)) * (rows / kernels::wgemm::kRows) + 255) / 256 * 256;
+    return (kernels::wgemm::act_bytes(widest_input(g)) * window_groups(rows) + 255) / 256 * 256;
 }
 size_t q8_slot(const Geometry& g, int rows) { return (prefill::mmq::q8_bytes(rows, widest_input(g)) + 255) / 256 * 256; }
 
@@ -141,8 +145,8 @@ void wgemm_need(const Geometry& g, int rows, size_t& partial, size_t& tickets) {
             if (!ok || (f != wg::Format::Nvfp4 && sh.epi == wg::Epilogue::SwiGLU)) continue;
             size_t p, t;
             wg::workspace_need(c, p, t);
-            partial = std::max(partial, p * (rows / wg::kRows));   // a batch window's row groups each have their own part
-            tickets = std::max(tickets, t * (rows / wg::kRows));
+            partial = std::max(partial, p * window_groups(rows));   // a batch window's row groups each have their own part
+            tickets = std::max(tickets, t * window_groups(rows));
         }
 }
 
@@ -358,6 +362,10 @@ bool Model::ready_products(std::string& err) {
 }
 
 bool Model::ensure_chunk(std::string& err) {
+    if (o.decode_only) {
+        err = o.arch + ": the decode-only model has no prompt weight layout";
+        return false;
+    }
     if (chunk_ready) return true;
     const Geometry& gg = g;
     // The full chunk, or on one card short of memory a smaller one, halved while its workspaces do not fit or leave less
@@ -604,7 +612,7 @@ ModelPtr make_model(const Geometry& g, const Weights& w, const Options& o, std::
     m->g = g;
     m->w = w;
     m->o = o;
-    m->rows = window_rows(o.sessions);
+    m->rows = o.decode_only ? kNarrow : window_rows(o.sessions);
     m->batch.set_slots(o.sessions);
     if (const std::string e = g.check(); !e.empty()) {
         err = o.arch + ": " + e;
@@ -665,12 +673,15 @@ ModelPtr make_model(const Geometry& g, const Weights& w, const Options& o, std::
                           (double) m->encoder->weights_bytes() / 1073741824.0,
                           m->encoder->weights_pinned() ? "page-locked" : "pageable");
     }
-    if (g.moe_experts > 0 && (!moe_scratch(*m, m->moe_arena, m->moe, kMoeTile, true) ||
+    if (g.moe_experts > 0 && ((!o.decode_only && !moe_scratch(*m, m->moe_arena, m->moe, kMoeTile, true)) ||
                               !moe_scratch(*m, m->wmoe_arena, m->wmoe, (size_t) m->rows, false))) {
         err = o.arch + ": out of device memory for the routed experts' scratch";
         return nullptr;
     }
-    if (!m->dec_arena.reserve(window_bytes(g, o.drafter == Drafter::Block ? w.dflash : BlockDrafter{}, o.max_context, m->rows))) {
+    // In single-row mode the row numbers also supply every position to the device without host transfers.
+    const auto indices = o.decode_only ? std::max<int64_t>(m->rows, o.max_context) : m->rows;
+    const size_t bytes = window_bytes(g, o.drafter == Drafter::Block ? w.dflash : BlockDrafter{}, o.max_context, m->rows);
+    if (!m->dec_arena.reserve(bytes + (indices - m->rows) * sizeof(int32_t))) {
         err = o.arch + ": out of device memory for the decode scratch";
         return nullptr;
     }
@@ -721,7 +732,7 @@ ModelPtr make_model(const Geometry& g, const Weights& w, const Options& o, std::
     }
     b.y = a.take<float>(W * g.value_width());
     b.hl = a.take<float>(W * (size_t) g.n_vocab);
-    b.iota = a.take<int32_t>(W);
+    b.iota = a.take<int32_t>(indices);
     b.bounds = a.take<int32_t>(2);
     b.pos0 = a.take<int32_t>(2);
     if (g.gdn_layers() > 0) {
@@ -757,7 +768,7 @@ ModelPtr make_model(const Geometry& g, const Weights& w, const Options& o, std::
         err = o.arch + ": clearing the decode scratch failed";
         return nullptr;
     }
-    prefill::mmq::iota(b.iota, m->rows, nullptr);
+    prefill::mmq::iota(b.iota, indices, nullptr);
     if (const int64_t kept = resident_cells(o.max_context, o.kv_resident); kept < o.max_context && g.attn_layers() > 0) {
         // the prompt chunks' VRAM copy of one layer's far cells, laid out as a session's far buffers
         const size_t cells = (size_t) (o.max_context - kept) * g.n_kv * g.head_dim;

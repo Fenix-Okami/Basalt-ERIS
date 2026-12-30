@@ -213,6 +213,7 @@ void free_state(SessionState& st) {
 }
 
 Session::~Session() {
+    if (m_.o.decode_only && st_.stream) cudaStreamSynchronize(st_.stream);   // async feature outputs
     if (lptune_weights_) cudaFree(lptune_weights_);
     if (shape_windows_) basalt::log::info("basalt dense tree", "windows %lld, nodes %lld, branches %lld", shape_windows_, shape_nodes_, shape_branches_);
     st_.peer.reset();

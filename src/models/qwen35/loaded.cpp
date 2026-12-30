@@ -218,6 +218,7 @@ bool Loaded::plan_load(const model::LoadRequest& req, core::LoadPlan& reads, std
     moe_ = is_moe(gg);
     dense::Options o = run_options(gg, req.max_context, req.sessions, req.spec, req.draft, req.vision, req.kv, req.kv_resident,
                                    req.diag_mtp_drafter);
+    o.decode_only = feature_rows_ != 0;
     if (req.lptune_strength > 0.f) {
         if (moe_ || g.n_layers != 64 || g.n_embd != 5120 || g.gdn_v_heads != 48 ||
             g.gdn_k_heads != 16 || g.gdn_state != 128 || g.gdn_layers() != 48 ||
@@ -244,6 +245,27 @@ bool Loaded::plan_load(const model::LoadRequest& req, core::LoadPlan& reads, std
     if (moe_ && (req.gpus.cards.size() > 1 || want_block)) {
         err = "qwen35moe: one card and the pack's MTP drafter only";
         return false;
+    }
+    if (o.decode_only) {
+        if (!moe_ || o.sessions != 1 || o.kv_pool || o.draft || o.vision || feature_rows_ < 2 || feature_rows_ > g.n_vocab) {
+            err = "qwen35moe: a feature head needs a single fixed-cache session without drafting or vision";
+            return false;
+        }
+        // The load plan and its allocation see exactly the selected FP8 rows and their scales. The pack's
+        // original vocabulary still indexes the entire embedding table, including ordinary text tokens.
+        const auto* head = need(gg, "output.weight", kTypeF8, (int64_t) g.n_embd * g.n_vocab, err);
+        const auto* scale = need(gg, "output.scale", kTypeF32, g.n_vocab, err);
+        if (!head || !scale) return false;
+        if (head->shape.size() != 2 || head->shape[0] != (uint64_t) g.n_embd || scale->shape.size() != 1) {
+            err = "qwen35moe: a feature head needs FP8 rows with one scale per row";
+            return false;
+        }
+        auto& output = tensors_.at("output.weight");
+        auto& scales = tensors_.at("output.scale");
+        const uint64_t skip = g.n_vocab - feature_rows_;
+        output.offset += skip * g.n_embd;
+        scales.offset += skip * sizeof(float);
+        output.shape[1] = scales.shape[0] = feature_rows_;
     }
     plan_file_ = plan_.file(path);
     if (moe_ && !plan_experts(path, g, want_mtp, err)) return false;
@@ -280,6 +302,10 @@ bool Loaded::plan_load(const model::LoadRequest& req, core::LoadPlan& reads, std
     embd_dev_id_ = embd.device;
     plan_.add(embd_it);   // (the token embedding is never the prompt stage's)
     w.embd = static_cast<const uint16_t*>(embd.dev);
+    if (o.decode_only) {
+        o.input_tokens = g.n_vocab;
+        g.n_vocab = feature_rows_;   // size all logits and the decode workspace for the resident head
+    }
     if (req.gpus.cards.size() > 1 && !plan_cards(gg, g, o, bd_meta, req, err)) return false;
     stage_file_ = stage_plan_.file(path);
     // a layer split's later layers sit on the cards that hold them; two cards stay on the second card alone
@@ -742,7 +768,7 @@ const TensorInfo* Loaded::need(const GgufFile& gg, const std::string& name, int 
 bool Loaded::reserve_block(const GgufFile& gg, const dense::Options& o, int lo, int hi, std::string& err) {
     uint64_t bytes = 0;
     for (const TensorInfo& t : gg.tensors())
-        if (on_card(t.name, o, lo, hi)) bytes += weight_bytes(t);
+        if (on_card(t.name, o, lo, hi)) bytes += weight_bytes(o.decode_only ? tensors_.at(t.name) : t);
     int dev = 0;
     cudaGetDevice(&dev);
     Block& b = blocks_[dev];
