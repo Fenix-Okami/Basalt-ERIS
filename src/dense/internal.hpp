@@ -83,6 +83,7 @@ struct WindowScratch {
     float *g = nullptr, *u = nullptr, *h = nullptr;
     float* attn = nullptr;                       // gqa_decode_attn's partial sums
     int32_t *tok = nullptr, *pos = nullptr;      // the window's tokens and [row][3] positions (device)
+    int32_t* feature_pos = nullptr;              // feature windows' immutable [context][3] rotary positions
     float* cat = nullptr;                        // the drafter's [embedding | hidden] rows
     float *lp = nullptr, *lp_scratch = nullptr;  // the drafter's picks (row_logprobs rows) and their scratch
     float *y = nullptr, *hl = nullptr;           // the GDN output rows; the drafter's head rows

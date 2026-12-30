@@ -183,7 +183,7 @@ ModelPtr make_model(const Geometry& g, const Weights& w, const Options& o, std::
 /// (the block drafter's planes and copies).
 bool attach_drafter(Model& m, std::string& err);
 std::unique_ptr<model::ModelSession> make_session(Model& m, std::string& err);
-/// One or more single-row windows for a prediction module. Supply host tokens or FP32 embeddings.
+/// Causal windows for a prediction module. Supply host tokens or FP32 embeddings.
 /// Return every normalized hidden row and up to two ranges of the last row's resident FP8 head.
 struct FeatureRows {
     int64_t pos = 0;

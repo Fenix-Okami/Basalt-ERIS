@@ -357,7 +357,8 @@ def load_config_file(path: str, ap: argparse.ArgumentParser, errors: list[str] |
                 refuse(e)
         argv = [w for k, words in shared_model.items() if k not in entry_model for w in words]
         argv += [w for words in entry_model.values() for w in words]
-        s_words = [w for k, words in shared_engine.items() if k not in entry_engine for w in words]
+        # Chat engine flags do not apply to a speech worker or its admission probe.
+        s_words = [] if "--speech" in argv else [w for k, words in shared_engine.items() if k not in entry_engine for w in words]
         own_words = [w for words in entry_engine.values() for w in words]
         vision_exe = entry.get("vision-exe") or entry.get("vision_exe")
         if vision_exe is not None and not isinstance(vision_exe, str):

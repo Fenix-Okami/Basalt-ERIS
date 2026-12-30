@@ -678,10 +678,11 @@ ModelPtr make_model(const Geometry& g, const Weights& w, const Options& o, std::
         err = o.arch + ": out of device memory for the routed experts' scratch";
         return nullptr;
     }
-    // In single-row mode the row numbers also supply every position to the device without host transfers.
-    const auto indices = o.decode_only ? std::max<int64_t>(m->rows, o.max_context) : m->rows;
+    // Feature windows use device row numbers for positions, window lengths and the GDN commit count.
+    const auto indices = o.decode_only ? std::max<int64_t>(m->rows + 1, o.max_context) : m->rows;
+    const auto positions = o.decode_only ? 3 * o.max_context : 0;
     const size_t bytes = window_bytes(g, o.drafter == Drafter::Block ? w.dflash : BlockDrafter{}, o.max_context, m->rows);
-    if (!m->dec_arena.reserve(bytes + (indices - m->rows) * sizeof(int32_t))) {
+    if (!m->dec_arena.reserve(bytes + (indices - m->rows + positions) * sizeof(int32_t))) {
         err = o.arch + ": out of device memory for the decode scratch";
         return nullptr;
     }
@@ -732,7 +733,7 @@ ModelPtr make_model(const Geometry& g, const Weights& w, const Options& o, std::
     }
     b.y = a.take<float>(W * g.value_width());
     b.hl = a.take<float>(W * (size_t) g.n_vocab);
-    b.iota = a.take<int32_t>(indices);
+    b.iota = a.take<int32_t>(indices + positions);
     b.bounds = a.take<int32_t>(2);
     b.pos0 = a.take<int32_t>(2);
     if (g.gdn_layers() > 0) {
@@ -759,7 +760,7 @@ ModelPtr make_model(const Geometry& g, const Weights& w, const Options& o, std::
     }
     b.btab = a.take<BatchTable>(1);
     b.attn_kv = a.take<kernels::AttnSegKv>(std::max<size_t>(1, (size_t) m->n_attn) * W);
-    if (!b.bounds || !b.btab || !b.attn_kv) {
+    if (!b.iota || !b.bounds || !b.btab || !b.attn_kv) {
         err = o.arch + ": the decode scratch does not fit its arena";
         return nullptr;
     }
@@ -769,6 +770,16 @@ ModelPtr make_model(const Geometry& g, const Weights& w, const Options& o, std::
         return nullptr;
     }
     prefill::mmq::iota(b.iota, indices, nullptr);
+    if (o.decode_only) {
+        b.feature_pos = b.iota + indices;
+        const size_t word = sizeof(int32_t);
+        for (int d = 0; d < 3; ++d)
+            if (cudaMemcpy2DAsync(b.feature_pos + d, 3 * word, b.iota, word, word, o.max_context,
+                                  cudaMemcpyDeviceToDevice, nullptr) != cudaSuccess) {
+                err = o.arch + ": preparing the feature positions failed";
+                return nullptr;
+            }
+    }
     if (const int64_t kept = resident_cells(o.max_context, o.kv_resident); kept < o.max_context && g.attn_layers() > 0) {
         // the prompt chunks' VRAM copy of one layer's far cells, laid out as a session's far buffers
         const size_t cells = (size_t) (o.max_context - kept) * g.n_kv * g.head_dim;

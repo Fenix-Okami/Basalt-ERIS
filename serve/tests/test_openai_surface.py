@@ -124,7 +124,6 @@ class Surface(unittest.TestCase):
     # --- the families this server has no route of
     def test_every_family_it_does_not_serve_is_a_five_oh_one(self):
         for family, path in (("/v1/assistants", "/v1/assistants"),
-                             ("/v1/audio", "/v1/audio/speech"),
                              ("/v1/audio", "/v1/audio/transcriptions"),
                              ("/v1/batches", "/v1/batches/batch_1"),
                              ("/v1/batches", "/v1/batches/batch_1/cancel"),

@@ -29,6 +29,11 @@ int drama3_step(Drama3Session* session, const float* embedding, float* hidden, f
 // on that stream. No host readback or finite-value checks are performed on device buffers.
 int drama3_prefill_embeddings_cuda(Drama3Session* session, const float* rows, int n, float* hidden,
                                    float* scores, void* stream);
+// A synchronous prefill with one reusable reference, 0 < prefix < n. Input rows are compared
+// byte for byte. The host integer receives the number of rows reused (zero on a miss).
+// A regular prefill invalidates the reference. No generated frames are cached.
+int drama3_prefill_cached_cuda(Drama3Session* session, const float* rows, int n, int prefix,
+                               float* hidden, float* scores, void* stream, int* reused);
 int drama3_step_cuda(Drama3Session* session, const float* embedding, float* hidden, float* scores, void* stream);
 
 #ifdef __cplusplus
