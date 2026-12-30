@@ -18,15 +18,18 @@ Mistral 5's MTP draft block (layer 28, `512` experts, `top_k = 10`) skips CPU fa
 
 ERIS now runs **adaptive runtime LRU promotion on layer 28** automatically on single-card pinned-RAM runs, overlapping draft DMA behind the 72-layer verification pass and refreshing only layer 28's `4 KiB` device table slice on the next draft round. Target layers `0..27` keep their exact weighted slot budget, startup placement, and rounding.
 
-| Test (RTX 4090 450 W, 256K FP8 KV, `--spec 4`) | Previous ERIS (static draft) | Adaptive layer-28 | Change |
-|---|---:|---:|---:|
-| **Standard auto (`4,930` / `313` draft slots, 4-run S-A-A-S pooled)** | **158.0 tok/s** (`1.771` t/w) | **167.5 tok/s** (`1.810` t/w) | **+6.0%** (`+2.2%` t/w) |
-| Standard auto — matched ~50 GB/s CPU RAM (`S1` vs `A2`) | 163.4 tok/s (`1.782` t/w) | **172.0 tok/s** (`1.826` t/w) | **+5.3%** (`+2.5%` t/w) |
-| Standard auto — neural 1st-match rate (warm `>100w`) | 56.1% (`56.1%`) | **59.7%** (`59.4%`) | **+3.6 pp** (`+3.3 pp`) |
-| **Tight VRAM (`--vram-reserve-mib 6144`, `~201` draft slots)** | **103.3 tok/s** (`1.568` t/w) | **109.5 tok/s** (`1.713` t/w) | **+6.0%** (`+9.2%` t/w) |
-| Tight VRAM — conversation alone (`conv`) | 78.8 tok/s (`1.567` t/w) | **88.2 tok/s** (`1.783` t/w) | **+11.9%** (`+13.8%` t/w) |
+[![Current Mistral 5 Nano throughput on ERIS and how adaptive layer-28 draft LRU works](docs/assets/eris-mistral5-perf.svg)](docs/eris-mtp.md)
 
-The baseline (`Previous ERIS`, commit `1ce3b0d2`) is Basalt-ERIS immediately before this change—same INT8 prompts, 131K checkpoints, and weighted slot counts, but with static file-order draft experts (`0..N-1`). On the standard 4-run test, the second baseline pass (`S2`) hit a lower background DDR5 rate (`37.6 GB/s`), so the matched ~50 GB/s pair (`S1` vs `A2`) and hardware-independent `tok/window` / first-match metrics give the cleanest view. Under tight VRAM (simulating 256K KV slot pressure), adaptive layer-28 gained **+9.2% tokens/window** even with 29 fewer slots and 5.4% slower CPU RAM. [Full method, notes and raw TSV](docs/eris-mtp.md)
+| Workload (RTX 4090 450 W, 256K FP8 KV, `--spec 4`) | Current ERIS | Notes |
+|---|---:|---|
+| **Pooled text (conversation + prose)** | **167.5 tok/s** | `1.81 tok/step`, `59.7%` 1st-match (`177.5 tok/s` on idle 54.8 GB/s RAM) |
+| Conversation (`conv`) | **158.4 tok/s** | `1.90 tok/step`, `313` draft slots (`151.6–165.7`, warm `169.7`) |
+| Prose (`prose`) | **177.9 tok/s** | `1.72 tok/step`, `313` draft slots (`177.0–179.0`, warm `186.1`) |
+| Structured JSON (`struct`) | **790.5 tok/s** | `97.6%` acceptance, 32-row lookup (`750.1–835.6`, warm `841.6`) |
+| Prompt prefill (`pp16384`) | **9,481 tok/s** | `14,856` fresh tokens in `1.57 s` (INT8 on Ada, MXFP4 experts) |
+| Tight VRAM (`--vram-reserve-mib 6144`) | **109.5 tok/s** | `1.71 tok/step`, `201` draft slots (simulating 256K KV pressure) |
+
+Current numbers are 2-run pooled benchmarks (`seed 1`, `4,930` auto slots; 1-run for tight VRAM). A fair upstream [Basalt-Ada](https://github.com/KurrynDev13/Basalt-Ada) comparison will be added separately; internal before/after ablation runs and raw rows are in [docs/eris-mtp.md](docs/eris-mtp.md).
 
 ### Long-context prompts & checkpoints
 

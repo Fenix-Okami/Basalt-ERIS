@@ -1,0 +1,149 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="572" viewBox="0 0 1440 572" role="img" aria-labelledby="title desc">
+  <title id="title">Mistral 5 Nano on ERIS — Current Performance and Adaptive Layer-28 Draft LRU</title>
+  <desc id="desc">Current Mistral 5 Nano Preview MXFP4 throughput on ERIS (RTX 4090 at 450 W, 256K FP8 KV, spec 4) with adaptive layer-28 MTP draft LRU: 177.9 tok/s prose, 167.5 tok/s pooled text, 158.4 tok/s conversation, 109.5 tok/s tight VRAM, 790.5 tok/s structured JSON, 9,481 tok/s 16K prefill, and 14.68 s 260K late edit.</desc>
+  <defs>
+    <linearGradient id="night" x2="0" y2="1">
+      <stop stop-color="#020b14"/>
+      <stop offset="1" stop-color="#031727"/>
+    </linearGradient>
+    <radialGradient id="halo">
+      <stop stop-color="#029cca" stop-opacity=".42"/>
+      <stop offset="1" stop-color="#0073a8" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="memory" x2=".8" y2="1">
+      <stop stop-color="#39f5ff"/>
+      <stop offset=".38" stop-color="#007cac"/>
+      <stop offset=".7" stop-color="#00cefa"/>
+      <stop offset="1" stop-color="#74fbff"/>
+    </linearGradient>
+    <linearGradient id="barHi" x1="0" y1="0" x2="1" y2="0">
+      <stop stop-color="#0089bd"/>
+      <stop offset="1" stop-color="#5ef5ff"/>
+    </linearGradient>
+    <linearGradient id="barMid" x1="0" y1="0" x2="1" y2="0">
+      <stop stop-color="#0a6b99"/>
+      <stop offset="1" stop-color="#34d6ff"/>
+    </linearGradient>
+    <linearGradient id="barTight" x1="0" y1="0" x2="1" y2="0">
+      <stop stop-color="#11557a"/>
+      <stop offset="1" stop-color="#2bb3db"/>
+    </linearGradient>
+    <linearGradient id="panelBg" x2="0" y2="1">
+      <stop stop-color="#061b2e" stop-opacity=".92"/>
+      <stop offset="1" stop-color="#041322" stop-opacity=".92"/>
+    </linearGradient>
+    <pattern id="mesh" width="48" height="83.14" patternUnits="userSpaceOnUse">
+      <path d="M24 0v13.86L0 27.71v27.72l24 13.85v13.86m0-69.28 24 13.85v27.72L24 69.28" fill="none" stroke="#0078ad"/>
+    </pattern>
+  </defs>
+
+  <rect width="1440" height="572" fill="url(#night)"/>
+  <path fill="url(#mesh)" opacity=".12" d="M0 72h1440v500H0z"/>
+  <ellipse cx="380" cy="280" rx="420" ry="210" fill="url(#halo)"/>
+  <ellipse cx="1140" cy="230" rx="360" ry="190" fill="url(#halo)" opacity=".55"/>
+
+  <g font-family="Segoe UI, Arial, sans-serif" fill="#e7f6ff">
+    <!-- Header matching eris-vcache.svg -->
+    <g transform="translate(37 11) scale(.77)">
+      <path fill="url(#memory)" d="M55 5 7 36l21-1L9 59l48-31-21 1z"/>
+      <path fill="#158bbc" d="m55 5-33 26 14-2zm-46 54 33-26-14 2z"/>
+      <path fill="#fff" d="M55 5 7 36l15-5zm2 23-15 5L9 59z"/>
+    </g>
+    <text x="99" y="47" font-size="33" font-weight="700">Mistral 5 Nano on ERIS</text>
+    <text x="1398" y="46" text-anchor="end" font-size="22" fill="#b5d9ee">RTX 4090 450 W  ·  256K FP8 KV  ·  --spec 4  ·  Adaptive Layer-28 LRU</text>
+    <path stroke="#1e5168" stroke-width="2" d="M42 73h1356"/>
+    <path d="M42 73h340l10-8h140" stroke="#29e8ff" stroke-width="2" fill="none"/>
+
+    <!-- Left panel: Text decode throughput -->
+    <rect x="42" y="96" width="816" height="316" rx="12" fill="url(#panelBg)" stroke="#1f5470" stroke-width="1.5"/>
+    <text x="70" y="131" font-size="15" font-weight="700" letter-spacing="1.6" fill="#6cefff">TEXT DECODE THROUGHPUT</text>
+    <text x="830" y="131" text-anchor="end" font-size="14" fill="#8cbcd6">2-run pooled auto (4,930 slots)  ·  1-run tight VRAM (3,161 slots)</text>
+    <path stroke="#143b52" stroke-width="1" d="M70 144h760"/>
+
+    <!-- Row 1: Prose -->
+    <text x="70" y="177" font-size="21" font-weight="600" fill="#e7f6ff">Prose</text>
+    <text x="70" y="197" font-size="13.5" fill="#8cbcd6">1.72 tok/step  ·  313 draft slots</text>
+    <rect x="306" y="164" width="380" height="26" rx="6" fill="#0a253c"/>
+    <rect x="306" y="164" width="338" height="26" rx="6" fill="url(#barHi)"/>
+    <line x1="660" y1="160" x2="660" y2="194" stroke="#85ffff" stroke-width="2" stroke-dasharray="3 2" opacity=".75"/>
+    <text x="830" y="184" text-anchor="end" font-size="24" font-weight="700" fill="#6cefff">177.9 tok/s</text>
+
+    <!-- Row 2: Pooled text -->
+    <text x="70" y="239" font-size="21" font-weight="700" fill="#ffffff">Pooled text</text>
+    <text x="70" y="259" font-size="13.5" fill="#9dcce5">1.81 tok/step  ·  59.7% 1st-match</text>
+    <rect x="306" y="226" width="380" height="26" rx="6" fill="#0a253c"/>
+    <rect x="306" y="226" width="318" height="26" rx="6" fill="url(#barHi)"/>
+    <line x1="643" y1="222" x2="643" y2="256" stroke="#85ffff" stroke-width="2" stroke-dasharray="3 2" opacity=".75"/>
+    <text x="830" y="246" text-anchor="end" font-size="24" font-weight="700" fill="#6cefff">167.5 tok/s</text>
+
+    <!-- Row 3: Conversation -->
+    <text x="70" y="301" font-size="21" font-weight="600" fill="#e7f6ff">Conversation</text>
+    <text x="70" y="321" font-size="13.5" fill="#8cbcd6">1.90 tok/step  ·  313 draft slots</text>
+    <rect x="306" y="288" width="380" height="26" rx="6" fill="#0a253c"/>
+    <rect x="306" y="288" width="301" height="26" rx="6" fill="url(#barMid)"/>
+    <line x1="628" y1="284" x2="628" y2="318" stroke="#85ffff" stroke-width="2" stroke-dasharray="3 2" opacity=".75"/>
+    <text x="830" y="308" text-anchor="end" font-size="24" font-weight="700" fill="#d9f4ff">158.4 tok/s</text>
+
+    <!-- Row 4: Tight VRAM -->
+    <text x="70" y="363" font-size="21" font-weight="600" fill="#e7f6ff">Tight VRAM</text>
+    <text x="70" y="383" font-size="13.5" fill="#8cbcd6">1.71 tok/step  ·  201 draft slots</text>
+    <rect x="306" y="350" width="380" height="26" rx="6" fill="#0a253c"/>
+    <rect x="306" y="350" width="208" height="26" rx="6" fill="url(#barTight)"/>
+    <text x="830" y="370" text-anchor="end" font-size="24" font-weight="700" fill="#b5d9ee">109.5 tok/s</text>
+
+    <!-- Legend for dashed warm tick -->
+    <line x1="306" y1="398" x2="322" y2="398" stroke="#85ffff" stroke-width="2" stroke-dasharray="3 2"/>
+    <text x="330" y="402" font-size="12.5" fill="#7aa9c4">Idle-RAM warm pass (54.8 GB/s): 186.1 prose · 177.5 pooled · 169.7 conv</text>
+
+    <!-- Right panel: 3 stacked hero cards -->
+    <!-- Card 1: Structured JSON -->
+    <rect x="886" y="96" width="512" height="94" rx="12" fill="url(#panelBg)" stroke="#1f5470" stroke-width="1.5"/>
+    <text x="912" y="128" font-size="14" font-weight="700" letter-spacing="1.5" fill="#6cefff">STRUCTURED JSON</text>
+    <text x="912" y="154" font-size="15.5" fill="#b5d9ee">32-row lookup  ·  97.6% accept</text>
+    <text x="912" y="175" font-size="13.5" fill="#7aa9c4">Up to 841.6 tok/s on idle RAM</text>
+    <text x="1372" y="153" text-anchor="end" font-size="38" font-weight="700" fill="#ffffff">790.5</text>
+    <text x="1372" y="175" text-anchor="end" font-size="14" fill="#8cbcd6">tok/s</text>
+
+    <!-- Card 2: Prompt Prefill -->
+    <rect x="886" y="207" width="512" height="94" rx="12" fill="url(#panelBg)" stroke="#1f5470" stroke-width="1.5"/>
+    <text x="912" y="239" font-size="14" font-weight="700" letter-spacing="1.5" fill="#6cefff">PROMPT PREFILL (16K)</text>
+    <text x="912" y="265" font-size="15.5" fill="#b5d9ee">INT8 on Ada  ·  MXFP4 experts</text>
+    <text x="912" y="286" font-size="13.5" fill="#7aa9c4">14,856 fresh tokens in 1.57 s</text>
+    <text x="1372" y="264" text-anchor="end" font-size="38" font-weight="700" fill="#ffffff">9,481</text>
+    <text x="1372" y="286" text-anchor="end" font-size="14" fill="#8cbcd6">tok/s engine</text>
+
+    <!-- Card 3: 260K Late Edit -->
+    <rect x="886" y="318" width="512" height="94" rx="12" fill="url(#panelBg)" stroke="#1f5470" stroke-width="1.5"/>
+    <text x="912" y="350" font-size="14" font-weight="700" letter-spacing="1.5" fill="#6cefff">260K LATE EDIT</text>
+    <text x="912" y="376" font-size="15.5" fill="#b5d9ee">131,072-token checkpoint reuse</text>
+    <text x="912" y="397" font-size="13.5" fill="#7aa9c4">Reuses first half of 260K log</text>
+    <text x="1372" y="375" text-anchor="end" font-size="38" font-weight="700" fill="#6cefff">14.68 s</text>
+    <text x="1372" y="397" text-anchor="end" font-size="14" fill="#8cbcd6">prompt read</text>
+
+    <!-- Bottom strip: Adaptive Layer-28 Draft LRU pipeline -->
+    <rect x="42" y="434" width="1356" height="114" rx="12" fill="url(#panelBg)" stroke="#1f5470" stroke-width="1.5"/>
+    <text x="70" y="464" font-size="14.5" font-weight="700" letter-spacing="1.6" fill="#6cefff">WHAT CHANGED  ·  ADAPTIVE LAYER-28 MTP DRAFT LRU</text>
+    <text x="1370" y="464" text-anchor="end" font-size="14.5" fill="#9dcce5">Target layers 0–27 untouched  ·  0 slots stolen  ·  0 extra GPU syncs</text>
+
+    <!-- Step 1 -->
+    <rect x="70" y="480" width="404" height="52" rx="8" fill="#08243b" stroke="#2a7da3" stroke-width="1.2"/>
+    <text x="88" y="502" font-size="15.5" font-weight="700" fill="#e7f6ff">1. Log MTP layer-28 routes</text>
+    <text x="88" y="521" font-size="13" fill="#9dcce5">40 B/step D2D + &lt;=120 B D2H beside draft outputs</text>
+
+    <!-- Arrow 1 -> 2 -->
+    <path d="M482 506h24m-7-6 7 6-7 6" fill="none" stroke="#5ef5ff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+
+    <!-- Step 2 -->
+    <rect x="518" y="480" width="404" height="52" rx="8" fill="#08243b" stroke="#2a7da3" stroke-width="1.2"/>
+    <text x="536" y="502" font-size="15.5" font-weight="700" fill="#e7f6ff">2. Promote behind 72-layer verify</text>
+    <text x="536" y="521" font-size="13" fill="#9dcce5">lookup(28) + issue_after(28, null) overlaps DMA</text>
+
+    <!-- Arrow 2 -> 3 -->
+    <path d="M930 506h24m-7-6 7 6-7 6" fill="none" stroke="#5ef5ff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+
+    <!-- Step 3 -->
+    <rect x="966" y="480" width="404" height="52" rx="8" fill="#08243b" stroke="#5ef5ff" stroke-width="1.4"/>
+    <text x="984" y="502" font-size="15.5" font-weight="700" fill="#6cefff">3. Refresh 4 KiB draft table slice</text>
+    <text x="984" y="521" font-size="13" fill="#c7ecff">land_layer(28) keeps hot drafts resident at 256K</text>
+  </g>
+</svg>
