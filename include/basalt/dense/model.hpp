@@ -199,6 +199,7 @@ struct FeatureRows {
     void* stream = nullptr;
 };
 model::Result decode_features(model::ModelSession& session, const FeatureRows& rows);
+constexpr int kFeatureLanes = 16;
 /// Independent feature sequences, one contiguous input/output row per fixed-cache session.
 model::Result step_feature_batch(model::ModelSession* const* sessions, int count, const int* positions,
                                  const FeatureRows& rows);

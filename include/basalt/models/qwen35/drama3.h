@@ -15,7 +15,7 @@ void drama3_close(Drama3Session* session);
 // Thread-local, valid until the next open, prefill or step on this thread.
 const char* drama3_error(void);
 
-// Fixed-width CUDA batches share the backbone weights. Open 2..8 independent sessions.
+// Fixed-width CUDA batches share the backbone weights. Open 2..8 independent sessions or up to 16 for INT4.
 // Prefill each lane (0-based) with 1..context-1 rows before stepping. Inputs and outputs
 // follow the device and stream contract below. Lane prefill is synchronous.
 // Each step reads [count,2048] and writes [count,2048] and [count,4097] in lane order.
@@ -29,9 +29,14 @@ int drama3_prefill_lane(Drama3Session* session, int lane, const float* rows, int
 int drama3_prefill_lane_cached(Drama3Session* session, int lane, const float* rows, int n, int prefix,
                                float* hidden, float* scores, void* stream, int* reused);
 int drama3_step_many(Drama3Session* session, const float* rows, float* hidden, float* scores, void* stream);
+// To drain a batch, advance only the listed lanes. Pass 2..count distinct zero-based
+// indices in host memory. Device input and output rows are packed in that order.
+// The remaining lanes keep their current positions, KV cells and recurrent states.
+int drama3_step_selected(Drama3Session* session, const int* indices, int n, const float* rows,
+                         float* hidden, float* scores, void* stream);
 
 // Optional CUDA graph node for the caller's speech tower. lanes is a host array of
-// batch entries (2, 4 or 8). All pointed-to arrays are contiguous on the current device
+// batch entries (2, 4, 8, 12 or 16). All pointed-to arrays are contiguous on the current device
 // with 16-byte alignment. Each lane supplies x[k], optional residual[n] and y[n].
 // weights is signed Q8 [n,k] with one FP16 scale per 128 columns. gate=1 expects
 // [2*n,k] gate and up weights and returns SwiGLU without a residual. n is 1..12288,

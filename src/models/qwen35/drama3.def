@@ -4,6 +4,7 @@ EXPORTS
     drama3_prefill_lane
     drama3_prefill_lane_cached
     drama3_step_many
+    drama3_step_selected
     drama3_project_q8_cuda
     drama3_close
     drama3_error

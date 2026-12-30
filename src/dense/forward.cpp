@@ -241,13 +241,13 @@ model::Result decode_features(model::ModelSession& session, const FeatureRows& r
 }
 
 model::Result step_feature_batch(model::ModelSession* const* sessions, int count, const int* pos, const FeatureRows& rows) {
-    if (!sessions || !pos || count < 2 || count > kNarrow || rows.count != count || rows.tokens || !rows.device || !rows.embeddings || !rows.hidden)
+    if (!sessions || !pos || count < 2 || count > kFeatureLanes || rows.count != count || rows.tokens || !rows.device || !rows.embeddings || !rows.hidden)
         return fail("invalid feature batch");
     Session* lead = dynamic_cast<Session*>(sessions[0]);
-    if (!lead || !lead->m_.o.decode_only || lead->m_.o.sessions != count) return fail("incompatible feature sessions");
+    if (!lead || !lead->m_.o.decode_only || lead->m_.o.sessions < count) return fail("incompatible feature sessions");
     Model& m = lead->m_;
-    BatchSeg segs[kNarrow]{};
-    int32_t pos3[kNarrow * 3]{};
+    BatchSeg segs[kFeatureLanes]{};
+    int32_t pos3[kFeatureLanes * 3]{};
     for (int i = 0; i < count; ++i) {
         Session* t = dynamic_cast<Session*>(sessions[i]);
         for (int j = 0; j < i; ++j)

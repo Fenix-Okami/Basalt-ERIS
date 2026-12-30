@@ -116,7 +116,7 @@ void cuda_rows(Drama3Session* h, const std::vector<float>& rows, const std::vect
 // Exercise the Q8 tower at the actual projection widths. Check a small sample of
 // output rows in double precision and compare the overlapping lanes across widths.
 void check_tower(int k, int nr, bool normalize, bool gate, bool residual) {
-    constexpr int max_batch = 8;
+    constexpr int max_batch = 16;
     const int rows = gate ? 2 * nr : nr;
     std::mt19937 rand(42);
     auto value = [&]() { return (int(rand() % 2001) - 1000) * .001f; };
@@ -146,7 +146,7 @@ void check_tower(int k, int nr, bool normalize, bool gate, bool residual) {
     Drama3ProjectionLane lanes[max_batch]{};
     for (int j = 0; j < max_batch; ++j) lanes[j] = {dx + j * k, residual ? dr + j * nr : nullptr, dy + j * nr};
     constexpr float eps = 1e-6f;
-    for (int batch : {8, 4, 2}) {
+    for (int batch : {16, 12, 8, 4, 2}) {
         gpu(cudaMemset(dy, 0xff, outputs.size() * sizeof(float)));
         gpu((cudaError_t) drama3_project_q8_cuda(dw, ds, dn, lanes, tmp, batch, nr, k, gate, eps, nullptr));
         gpu(cudaMemcpy(outputs.data(), dy, batch * nr * sizeof(float), cudaMemcpyDeviceToHost));
@@ -184,8 +184,8 @@ void check_tower(int k, int nr, bool normalize, bool gate, bool residual) {
 
 using Handle = std::unique_ptr<Drama3Session, decltype(&drama3_close)>;
 
-void check_batches(Handle& serial, const char* path, const std::vector<float>& rows) {
-    constexpr int lanes = 8, steps = 3, common = 8, labels = 4097;
+void check_batches(Handle& serial, const char* path, const std::vector<float>& rows, bool int4) {
+    constexpr int lanes = 16, steps = 3, common = 8, labels = 4097;
     // Deliberately different prompt lengths, private suffixes and feedback, same reference.
     struct Fixture {
         int prompt;
@@ -195,7 +195,7 @@ void check_batches(Handle& serial, const char* path, const std::vector<float>& r
     std::vector<Fixture> cases(lanes);
     for (int i = 0; i < lanes; ++i) {
         auto& f = cases[i];
-        f.prompt = n - steps - i;
+        f.prompt = n - steps - i % (n - steps - common);
         f.input = rows;
         f.hidden.resize(rows.size());
         std::rotate(f.input.begin() + common * width, f.input.begin() + (common + i) * width, f.input.end());
@@ -206,7 +206,8 @@ void check_batches(Handle& serial, const char* path, const std::vector<float>& r
         }
     }
     serial.reset();
-    for (int count : {2, 4, 8}) {
+    for (int count : {2, 4, 8, 12, 16}) {
+        if (count > 8 && !int4) break;
         Handle h(drama3_open_many(path, n, 0, count), drama3_close);
         if (!h) throw std::runtime_error(drama3_error());
         struct Device {
@@ -247,22 +248,35 @@ void check_batches(Handle& serial, const char* path, const std::vector<float>& r
                     !std::equal(scores.begin(), scores.begin() + labels, f.scores[0].begin()))
                     throw std::runtime_error("lane prefill differs from serial");
             }
+            const auto selected = [&](const int* idx, int size) { return drama3_step_selected(h.get(), idx, size, x, y, z, st); };
+            int bad[] = {0, 0};
+            if (!selected(bad, 2) || !selected(nullptr, 2) || !selected(bad, 1) || !selected(bad, count + 1))
+                throw std::runtime_error("accepted invalid speech lanes");
+            bad[1] = count;
+            if (!selected(bad, 2)) throw std::runtime_error("accepted out-of-range speech lane");
             for (int j = 0; j < steps; ++j) {
-                for (int i = 0; i < count; ++i) {
-                    const auto& f = fixture(i);
-                    gpu(cudaMemcpyAsync(x + i * width, f.input.data() + (f.prompt + j) * width,
-                                        width * sizeof(float), cudaMemcpyHostToDevice, st));
-                }
-                check(step());
-                gpu(cudaMemcpyAsync(out.data(), y, count * width * sizeof(float), cudaMemcpyDeviceToHost, st));
-                gpu(cudaMemcpyAsync(scores.data(), z, scores.size() * sizeof(float), cudaMemcpyDeviceToHost, st));
-                gpu(cudaStreamSynchronize(st));
-                for (int i = 0; i < count; ++i) {
-                    const auto& f = fixture(i);
-                    if (!std::equal(out.begin() + i * width, out.begin() + (i + 1) * width,
-                                    f.hidden.begin() + (f.prompt + j) * width) ||
-                        !std::equal(scores.begin() + i * labels, scores.begin() + (i + 1) * labels, f.scores[j + 1].begin()))
-                        throw std::runtime_error("batched hidden state or scores differ from serial");
+                // Split the middle step into disjoint sets, then resume the original batch.
+                const int groups = (j == 1 && count >= 4) ? 2 : 1;
+                for (int part = 0; part < groups; ++part) {
+                    int idx[lanes], size = 0;
+                    for (int i = part; i < count; i += groups) {
+                        idx[size] = groups == 1 ? i : count - 1 - i;
+                        const auto& f = fixture(idx[size]);
+                        gpu(cudaMemcpyAsync(x + size * width, f.input.data() + (f.prompt + j) * width,
+                                            width * sizeof(float), cudaMemcpyHostToDevice, st));
+                        ++size;
+                    }
+                    check(groups == 1 ? step() : selected(idx, size));
+                    gpu(cudaMemcpyAsync(out.data(), y, size * width * sizeof(float), cudaMemcpyDeviceToHost, st));
+                    gpu(cudaMemcpyAsync(scores.data(), z, size * labels * sizeof(float), cudaMemcpyDeviceToHost, st));
+                    gpu(cudaStreamSynchronize(st));
+                    for (int i = 0; i < size; ++i) {
+                        const auto& f = fixture(idx[i]);
+                        if (!std::equal(out.begin() + i * width, out.begin() + (i + 1) * width,
+                                        f.hidden.begin() + (f.prompt + j) * width) ||
+                            !std::equal(scores.begin() + i * labels, scores.begin() + (i + 1) * labels, f.scores[j + 1].begin()))
+                            throw std::runtime_error("batched hidden state or scores differ from serial");
+                    }
                 }
             }
             if (!step()) throw std::runtime_error("batch stepped beyond one lane's context");
@@ -271,11 +285,13 @@ void check_batches(Handle& serial, const char* path, const std::vector<float>& r
     }
 }
 
-std::vector<float> embeddings(const char* path) {
+std::vector<float> embeddings(const char* path, bool& int4) {
     basalt::core::ModelFile f;
     std::string err;
     if (!f.open(path, err) || !f.load_meta(err) || !f.register_gguf_view(err)) throw std::runtime_error(err);
     const basalt::GgufFile gg(path);
+    const auto* format = gg.get("qwen35moe.expert_weight_format");
+    int4 = format && format->s == "INT4_G128";
     const auto* w = gg.find("token_embd.weight");
     if (!w || w->type != 30) throw std::runtime_error("missing BF16 token embedding");
     const basalt::core::FileRange file(path);
@@ -302,7 +318,8 @@ int main(int argc, char** argv) try {
     check_tower(2048, 6144, true, true, false);
     check_tower(6144, 2048, false, false, true);
     check_tower(2048, 4096, true, false, false);
-    auto rows = embeddings(path);
+    bool int4 = false;
+    auto rows = embeddings(path, int4);
     Handle h(drama3_open(path, n, 0), drama3_close);
     if (!h) throw std::runtime_error(drama3_error());
     std::vector<float> hidden(n * width), cached(n * width);
@@ -330,7 +347,7 @@ int main(int argc, char** argv) try {
     if (!drama3_prefill_embeddings(h.get(), rows.data(), 1, cached.data(), scores.data()))
         throw std::runtime_error("accepted a non-finite embedding");
     rows[0] = original;
-    check_batches(h, path, rows);
+    check_batches(h, path, rows, int4);
     std::printf("ok: %d prefixes, continuations and %zu scores, token 250147, host and both CUDA streams agree\n", n, scores.size());
     return 0;
 } catch (const std::exception& e) {

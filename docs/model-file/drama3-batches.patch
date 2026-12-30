@@ -1,0 +1,249 @@
+--- a/kernels/drama.cu
++++ b/kernels/drama.cu
+@@ -1211,8 +1211,7 @@
+ // Backbone input rows. rows_emb [n, D] holds each row's text embedding (prefill); when it is
+ // null the embedding comes from cand_table ([eos, semantic...] rows, decode).
+ // Semantic rows add codes 1..nb from cb_emb and scale by 1/sqrt(1 + nb).
+-__global__ void __launch_bounds__(256)
+-    k_embed(const bf16* __restrict__ rows_emb, const bf16* __restrict__ cand_table, const int* __restrict__ frames,
++DEV void run_embed(const bf16* __restrict__ rows_emb, const bf16* __restrict__ cand_table, const int* __restrict__ frames,
+             int fstride, const bf16* __restrict__ cb_emb, float* __restrict__ x, int D, int sem0, int sem1, int eos,
+             int cb, int nb) {
+   const int r = blockIdx.x;
+@@ -1239,6 +1238,12 @@
+     x[(size_t)r * D + i] = v;
+   }
+ }
++__global__ void __launch_bounds__(256)
++    k_embed(const bf16* __restrict__ rows_emb, const bf16* __restrict__ cand_table, const int* __restrict__ frames,
++            int fstride, const bf16* __restrict__ cb_emb, float* __restrict__ x, int D, int sem0, int sem1, int eos,
++            int cb, int nb) {
++  run_embed(rows_emb, cand_table, frames, fstride, cb_emb, x, D, sem0, sem1, eos, cb, nb);
++}
+
+ API int dr_embed(const bf16* rows_emb, const bf16* cand_table, const int* frames, int fstride, const bf16* cb_emb,
+                  float* x, int rows, int D, int sem0, int sem1, int eos, int cb, int nb, cudaStream_t st) {
+@@ -1249,8 +1254,7 @@
+ // Tower layer input: [enorm(e) | hnorm(h)] with e = label-is-semantic ? tok_emb[code] : 0,
+ // plus (first shared layer) the summed codebook embeddings of the input frame's codes nb+1...
+ // Labels come from frames (row stride fstride): main token at column 0, code at code_col.
+-__global__ void __launch_bounds__(256)
+-    k_tower_in(const float* __restrict__ h, const int* __restrict__ frames, int fstride, int code_col,
++DEV void run_tower_in(const float* __restrict__ h, const int* __restrict__ frames, int fstride, int code_col,
+                const int* __restrict__ in_frames, int in_stride, const bf16* __restrict__ tok_emb,
+                const bf16* __restrict__ cb_emb, const float* __restrict__ enorm, const float* __restrict__ hnorm,
+                const float* __restrict__ pre_norm, float* y, bf16* yb, int sem0, int sem1, int cb, int ncb, int nb,
+@@ -1313,6 +1317,14 @@
+     }
+   }
+ }
++__global__ void __launch_bounds__(256)
++    k_tower_in(const float* __restrict__ h, const int* __restrict__ frames, int fstride, int code_col,
++               const int* __restrict__ in_frames, int in_stride, const bf16* __restrict__ tok_emb,
++               const bf16* __restrict__ cb_emb, const float* __restrict__ enorm, const float* __restrict__ hnorm,
++               const float* __restrict__ pre_norm, float* y, bf16* yb, int sem0, int sem1, int cb, int ncb, int nb,
++               float eps) {
++  run_tower_in(h, frames, fstride, code_col, in_frames, in_stride, tok_emb, cb_emb, enorm, hnorm, pre_norm, y, yb, sem0, sem1, cb, ncb, nb, eps);
++}
+
+ API int dr_tower_in(const float* h, const int* frames, int fstride, int code_col, const int* in_frames, int in_stride,
+                     const bf16* tok_emb, const bf16* cb_emb, const float* enorm, const float* hnorm,
+@@ -1331,7 +1343,7 @@
+ // qkv rows are [query (H*hd) | gate (H*hd) | key (Hkv*hd) | value (Hkv*hd)].
+ // Query heads go to q_out [rows, H*hd]; key/value heads go to the bf16 caches at position
+ // pos_base[0] + pos_off + row.
+-__global__ void k_qk_norm_rope(const float* __restrict__ qkv, int rs, int H, int Hkv, const float* __restrict__ qn,
++DEV void run_qk_norm_rope(const float* __restrict__ qkv, int rs, int H, int Hkv, const float* __restrict__ qn,
+                                const float* __restrict__ kn, const float* __restrict__ inv_freq, int rot,
+                                int interleaved, const int* __restrict__ pos_base, int pos_off, float* __restrict__ q_out,
+                                bf16* __restrict__ kc, bf16* __restrict__ vc, float eps) {
+@@ -1372,6 +1384,12 @@
+     vc[at] = __float2bfloat16(row[2 * H * hd + Hkv * hd + kh * hd + t]);
+   }
+ }
++__global__ void k_qk_norm_rope(const float* __restrict__ qkv, int rs, int H, int Hkv, const float* __restrict__ qn,
++                               const float* __restrict__ kn, const float* __restrict__ inv_freq, int rot,
++                               int interleaved, const int* __restrict__ pos_base, int pos_off, float* __restrict__ q_out,
++                               bf16* __restrict__ kc, bf16* __restrict__ vc, float eps) {
++  run_qk_norm_rope(qkv, rs, H, Hkv, qn, kn, inv_freq, rot, interleaved, pos_base, pos_off, q_out, kc, vc, eps);
++}
+
+ API int dr_qk_norm_rope(const float* qkv, int rs, int rows, int H, int Hkv, int hd, const float* qn, const float* kn,
+                         const float* inv_freq, int rot, int interleaved, const int* pos_base, int pos_off,
+@@ -1472,8 +1490,7 @@
+ constexpr int ATTN_SPLITS = 16;
+
+ // Decode, split over keys: block (head, split) writes its partial (m, l, acc).
+-__global__ void __launch_bounds__(ATTN_WARPS * 32)
+-    k_attn_decode_part(const float* __restrict__ q, const bf16* __restrict__ kc, const bf16* __restrict__ vc, int H,
++DEV void run_attn_decode_part(const float* __restrict__ q, const bf16* __restrict__ kc, const bf16* __restrict__ vc, int H,
+                        int Hkv, const int* __restrict__ pos_base, int pos_off, float* __restrict__ part) {
+   __shared__ float sm_m[ATTN_WARPS], sm_l[ATTN_WARPS], sm_acc[ATTN_WARPS * 256], out_acc[256];
+   const int h = blockIdx.x, s = blockIdx.y;
+@@ -1495,8 +1512,13 @@
+   if (threadIdx.x == 0) p[0] = M, p[1] = Lsum;
+   for (int d = threadIdx.x; d < 256; d += blockDim.x) p[2 + d] = out_acc[d];
+ }
+-
+-__global__ void k_attn_decode_combine(const float* __restrict__ part, const float* __restrict__ gate,
++__global__ void __launch_bounds__(ATTN_WARPS * 32)
++    k_attn_decode_part(const float* __restrict__ q, const bf16* __restrict__ kc, const bf16* __restrict__ vc, int H,
++                       int Hkv, const int* __restrict__ pos_base, int pos_off, float* __restrict__ part) {
++  run_attn_decode_part(q, kc, vc, H, Hkv, pos_base, pos_off, part);
++}
++
++DEV void run_attn_decode_combine(const float* __restrict__ part, const float* __restrict__ gate,
+                                       float* __restrict__ o) {
+   const int h = blockIdx.x, d = threadIdx.x;
+   const float* p = part + (size_t)h * ATTN_SPLITS * 258;
+@@ -1511,6 +1533,10 @@
+     acc += p[s * 258 + 2 + d] * f;
+   }
+   o[h * 256 + d] = acc / L * sigmoid(gate[h * 256 + d]);
++}
++__global__ void k_attn_decode_combine(const float* __restrict__ part, const float* __restrict__ gate,
++                                      float* __restrict__ o) {
++  run_attn_decode_combine(part, gate, o);
+ }
+
+ API int dr_attn_decode(const float* q, const bf16* kc, const bf16* vc, const float* gate, int H, int Hkv, int hd,
+@@ -1871,8 +1897,7 @@
+ // Main token: logits over [eos, semantic 0..cb-1]. First draw with the request's params,
+ // a RAS draw with (1.0, 30, 0.95); if the first draw is semantic and repeats one of the last
+ // 16 main tokens, the RAS draw wins. Writes frame[0] = main token, frame[1] = code 0.
+-__global__ void __launch_bounds__(SAMPLE_THREADS)
+-    k_sample_main(const float* __restrict__ logits, int n, const SampleParams* __restrict__ prm,
++DEV void run_sample_main(const float* __restrict__ logits, int n, const SampleParams* __restrict__ prm,
+                   const int* __restrict__ ras, int ras_len, const unsigned long long* __restrict__ step, int eos, int sem0, int cb, int* __restrict__ frame) {
+   constexpr int NP = 8192;
+   extern __shared__ float smem[];
+@@ -1914,10 +1939,14 @@
+     frame[1] = clampi(main_tok - sem0, 0, cb - 1);
+   }
+ }
++__global__ void __launch_bounds__(SAMPLE_THREADS)
++    k_sample_main(const float* __restrict__ logits, int n, const SampleParams* __restrict__ prm,
++                  const int* __restrict__ ras, int ras_len, const unsigned long long* __restrict__ step, int eos, int sem0, int cb, int* __restrict__ frame) {
++  run_sample_main(logits, n, prm, ras, ras_len, step, eos, sem0, cb, frame);
++}
+
+ // Codebook head: writes frame[col] = sampled code.
+-__global__ void __launch_bounds__(SAMPLE_THREADS)
+-    k_sample_head(const float* __restrict__ logits, int n, const SampleParams* __restrict__ prm,
++DEV void run_sample_head(const float* __restrict__ logits, int n, const SampleParams* __restrict__ prm,
+                   int stream, const unsigned long long* __restrict__ step,
+                   int* __restrict__ frame, int col) {
+   constexpr int NP = 4096;
+@@ -1944,6 +1973,12 @@
+   }
+   if (threadIdx.x == 0) frame[col] = choice;
+ }
++__global__ void __launch_bounds__(SAMPLE_THREADS)
++    k_sample_head(const float* __restrict__ logits, int n, const SampleParams* __restrict__ prm,
++                  int stream, const unsigned long long* __restrict__ step,
++                  int* __restrict__ frame, int col) {
++  run_sample_head(logits, n, prm, stream, step, frame, col);
++}
+
+ API int dr_sample_init(void) {
+   cudaError_t e = cudaFuncSetAttribute(k_sample_main, cudaFuncAttributeMaxDynamicSharedMemorySize, 8192 * 8);
+@@ -1970,7 +2005,7 @@
+
+ // End of a decode step: the sampled frame becomes the next input, it is appended to the
+ // history and the RAS window, and the position and RNG step advance.
+-__global__ void k_frame_end(const int* __restrict__ next, int* __restrict__ in_frame, int* __restrict__ ras,
++DEV void run_frame_end(const int* __restrict__ next, int* __restrict__ in_frame, int* __restrict__ ras,
+                             int ras_len, int* __restrict__ pos, unsigned long long* __restrict__ step,
+                             int* __restrict__ hist, int* __restrict__ hist_len, int hist_cap, int width) {
+   if (threadIdx.x != 0) return;
+@@ -1985,6 +2020,11 @@
+     hist_len[0] = h + 1;
+   }
+ }
++__global__ void k_frame_end(const int* __restrict__ next, int* __restrict__ in_frame, int* __restrict__ ras,
++                            int ras_len, int* __restrict__ pos, unsigned long long* __restrict__ step,
++                            int* __restrict__ hist, int* __restrict__ hist_len, int hist_cap, int width) {
++  run_frame_end(next, in_frame, ras, ras_len, pos, step, hist, hist_len, hist_cap, width);
++}
+
+ API int dr_frame_end(const int* next, int* in_frame, int* ras, int ras_len, int* pos, unsigned long long* step,
+                      int* hist, int* hist_len, int hist_cap, int width, cudaStream_t st) {
+@@ -2046,3 +2086,78 @@
+   return (int)cublasGemmEx((cublasHandle_t)h, CUBLAS_OP_T, CUBLAS_OP_N, N, M, K, &alpha, W, CUDA_R_16BF, K, A,
+                            CUDA_R_16BF, K, &beta, C, CUDA_R_32F, N, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT);
+ }
++
++
++
++// Multi-sequence speech client. One block grid per operation with a private row
++// in grid.z for each sequence. The caller owns the buffers during graph replay.
++struct WideLane {
++  float *scores, *hidden, *row, *tin, *r2, *qkv, *q, *part, *o, *logits;
++  int *ras, *next, *frame, *pos, *hist, *n;
++  unsigned long long* step;
++  SampleParams* params;
++  bf16 *kc, *vc;
++};
++struct WideGroup { WideLane rows[16]; };
++struct WideLayer {
++  const bf16 *tok, *cb, *cand;
++  const float *enorm, *hnorm, *pre, *qn, *kn, *freq;
++};
++constexpr int first_sem = 248099, last_sem = 252194, eos_id = 248046;
++__global__ void __launch_bounds__(SAMPLE_THREADS) wide_main(WideGroup g) {
++  const auto& a = g.rows[blockIdx.z];
++  run_sample_main(a.scores, 4097, a.params, a.ras, 16, a.step, eos_id, first_sem, 4096, a.next);
++}
++__global__ void __launch_bounds__(SAMPLE_THREADS) wide_head(WideGroup g, int col) {
++  const auto& a = g.rows[blockIdx.z];
++  run_sample_head(a.logits, 4096, a.params, col, a.step, a.next, col);
++}
++__global__ void __launch_bounds__(256) wide_mix(WideGroup g, WideLayer w, int t, float eps) {
++  const auto& a = g.rows[blockIdx.z];
++  run_tower_in(t ? a.r2 : a.hidden, a.next, 11, 1 + max(0,t-4), t ? nullptr : a.frame, 11,
++               w.tok, w.cb, w.enorm, w.hnorm, w.pre, a.tin, nullptr, first_sem, last_sem, 4096, 10, 1, eps);
++}
++__global__ void wide_rope(WideGroup g, WideLayer w, float eps) {
++  const auto& a = g.rows[blockIdx.z];
++  run_qk_norm_rope(a.qkv,9216,16,2,w.qn,w.kn,w.freq,64,1,a.pos,0,a.q,a.kc,a.vc,eps);
++}
++__global__ void __launch_bounds__(ATTN_WARPS * 32) wide_split(WideGroup g) {
++  const auto& a = g.rows[blockIdx.z];
++  run_attn_decode_part(a.q,a.kc,a.vc,16,2,a.pos,0,a.part);
++}
++__global__ void wide_combine(WideGroup g) {
++  const auto& a = g.rows[blockIdx.z];
++  run_attn_decode_combine(a.part,a.qkv + 4096,a.o);
++}
++__global__ void wide_end(WideGroup g, int ctx) {
++  const auto& a = g.rows[blockIdx.z];
++  run_frame_end(a.next,a.frame,a.ras,16,a.pos,a.step,a.hist,a.n,ctx,11);
++}
++__global__ void __launch_bounds__(256) wide_embed(WideGroup g, WideLayer w, int nb) {
++  const auto& a = g.rows[blockIdx.z];
++  run_embed(nullptr,w.cand,a.frame,11,w.cb,a.row,2048,first_sem,last_sem,eos_id,4096,nb);
++}
++API int dr_wide_init() {
++  cudaError_t e = cudaFuncSetAttribute(wide_main,cudaFuncAttributeMaxDynamicSharedMemorySize,8192*8);
++  if (e != cudaSuccess) return (int)e;
++  return (int)cudaFuncSetAttribute(wide_head,cudaFuncAttributeMaxDynamicSharedMemorySize,4096*8);
++}
++API int dr_wide(int op, int t, int ctx, int n, const WideLane* lanes, const WideLayer* layer, float eps, cudaStream_t st) {
++  if (!lanes || !layer || n < 1 || n > 16 || t < 0 || t >= 13 || ctx < 1) return -1;
++  WideGroup g{};
++  for (int i=0;i<n;++i) g.rows[i]=lanes[i];
++  const dim3 one(1,1,n);
++  switch(op) {
++    case 0: wide_main<<<one,SAMPLE_THREADS,8192*8,st>>>(g); break;
++    case 1: wide_mix<<<one,256,0,st>>>(g,*layer,t,eps); break;
++    case 2:
++      wide_rope<<<dim3(1,18,n),256,256*sizeof(float),st>>>(g,*layer,eps);
++      wide_split<<<dim3(16,ATTN_SPLITS,n),ATTN_WARPS*32,0,st>>>(g);
++      wide_combine<<<dim3(16,1,n),256,0,st>>>(g); break;
++    case 3: if(t<4) return -1; wide_head<<<one,SAMPLE_THREADS,4096*8,st>>>(g,t-2); break;
++    case 4: wide_end<<<one,32,0,st>>>(g,ctx); break;
++    case 5: wide_embed<<<one,256,0,st>>>(g,*layer,1); break;
++    default: return -1;
++  }
++  return (int)cudaGetLastError();
++}

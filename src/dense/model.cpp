@@ -624,7 +624,9 @@ ModelPtr make_model(const Geometry& g, const Weights& w, const Options& o, std::
     m->g = g;
     m->w = w;
     m->o = o;
-    m->rows = o.decode_only ? kNarrow : window_rows(o.sessions);
+    // Feature prefill uses the same width as the decode workspace.
+    const int feature_rows = o.sessions > kNarrow ? kFeatureLanes : kNarrow;
+    m->rows = o.decode_only ? feature_rows : window_rows(o.sessions);
     m->batch.set_slots(o.sessions);
     if (const std::string e = g.check(); !e.empty()) {
         err = o.arch + ": " + e;

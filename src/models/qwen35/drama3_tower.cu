@@ -103,6 +103,16 @@ void dispatch(const int4* w, const __half* s, const Group& g, int n, int k, bool
 extern "C" int drama3_project_q8_cuda(const int8_t* weights, const uint16_t* scale_bits, const float* norm,
                                       const Drama3ProjectionLane* lanes, float* tmp, int batch, int n, int k,
                                       int gate, float eps, void* stream) {
+    // Keep each warp's accumulators bounded for wider batches. Both launches
+    // run in order and can reuse the same eight rows of normalization scratch.
+    if (batch == 12 || batch == 16) {
+        if (!lanes) return (int) cudaErrorInvalidValue;
+        for (int i = 0; i < batch; ++i)
+            if (!lanes[i].x || !lanes[i].y || (gate && lanes[i].residual)) return (int) cudaErrorInvalidValue;
+        int rc = drama3_project_q8_cuda(weights, scale_bits, norm, lanes, tmp, 8, n, k, gate, eps, stream);
+        if (rc) return rc;
+        return drama3_project_q8_cuda(weights, scale_bits, norm, lanes + 8, tmp, batch - 8, n, k, gate, eps, stream);
+    }
     if (!weights || !scale_bits || !lanes || (batch != 2 && batch != 4 && batch != 8) ||
         (k != 2048 && k != 4096 && k != 6144) || n < 1 || n > 12288 ||
         (norm && (k != 2048 || !tmp || !(eps > 0.f))) || (gate && gate != 1))

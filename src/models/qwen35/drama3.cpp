@@ -75,7 +75,7 @@ void check_cuda_io(int device, void* stream, const float* rows, float* hidden, f
 struct Drama3Session {
     basalt::model::Started started;
     int device = 0, context = 0, prefix_lane = 0;
-    int positions[8]{};
+    int positions[basalt::dense::kFeatureLanes]{};
     // The prefix lane retains its KV cells. Only the recurrent state
     // and hidden rows need a snapshot. Keep them in system RAM on a full card.
     std::vector<float> prefix_rows, prefix_hidden;
@@ -135,24 +135,33 @@ extern "C" Drama3Session* drama3_open(const char* pack, int context, int device)
 }
 
 extern "C" Drama3Session* drama3_open_many(const char* pack, int context, int device, int count) {
-    if (count < 2 || count > 8) {
-        checked([] { require(false, "expected 2..8 speech lanes"); });
+    if (count < 2 || count > basalt::dense::kFeatureLanes) {
+        checked([] { require(false, "expected 2..16 speech lanes"); });
         return nullptr;
     }
     return open_sessions(pack, context, device, count);
 }
 
-extern "C" int drama3_step_many(Drama3Session* h, const float* rows, float* hidden, float* scores, void* stream) {
+static int step_lanes(Drama3Session* h, const int* indices, int count, const float* rows, float* hidden,
+                      float* scores, void* stream) {
     return checked([&] {
         require(h && h->started.sessions.size() >= 2, "expected a speech batch");
         const basalt::core::OnDevice on(h->device);
         check_device(h->device);
         check_cuda_io(h->device, stream, rows, hidden, scores);
-        const int n = (int) h->started.sessions.size();
-        basalt::model::ModelSession* slots[8]{};
+        const int capacity = (int) h->started.sessions.size();
+        const int n = indices ? count : capacity;
+        require(n >= 2 && n <= capacity, "invalid number of speech lanes");
+        basalt::model::ModelSession* slots[basalt::dense::kFeatureLanes]{};
+        int pos[basalt::dense::kFeatureLanes]{};
+        bool used[basalt::dense::kFeatureLanes]{};
         for (int i = 0; i < n; ++i) {
-            require(h->positions[i] > 0 && h->positions[i] < h->context, "prefill every slot and leave room for a step");
-            slots[i] = h->started.sessions[i].get();
+            const int lane = indices ? indices[i] : i;
+            require(lane >= 0 && lane < capacity && !used[lane], "invalid or duplicate speech lane");
+            used[lane] = true;
+            pos[i] = h->positions[lane];
+            require(pos[i] > 0 && pos[i] < h->context, "prefill every selected slot and leave room for a step");
+            slots[i] = h->started.sessions[lane].get();
         }
         basalt::dense::FeatureRows b;
         b.count = n;
@@ -162,13 +171,24 @@ extern "C" int drama3_step_many(Drama3Session* h, const float* rows, float* hidd
         b.stream = stream;
         b.logits[0] = {kEos - kFirst, 1, scores};
         b.logits[1] = {kStart - kFirst, kCodes, scores + 1};
-        auto status = basalt::dense::step_feature_batch(slots, n, h->positions, b);
+        auto status = basalt::dense::step_feature_batch(slots, n, pos, b);
         if (!status.ok()) {
             for (int& pos : h->positions) pos = 0;
             check(status);
         }
-        for (int i = 0; i < n; ++i) ++h->positions[i];
+        for (int i = 0; i < capacity; ++i)
+            if (used[i]) ++h->positions[i];
     });
+}
+
+extern "C" int drama3_step_many(Drama3Session* h, const float* rows, float* hidden, float* scores, void* stream) {
+    return step_lanes(h, nullptr, 0, rows, hidden, scores, stream);
+}
+
+extern "C" int drama3_step_selected(Drama3Session* h, const int* indices, int n, const float* rows,
+                                    float* hidden, float* scores, void* stream) {
+    if (!indices) return checked([] { require(false, "missing speech lane indices"); });
+    return step_lanes(h, indices, n, rows, hidden, scores, stream);
 }
 
 namespace {

@@ -10,3 +10,4 @@ data/flags.toml text eol=lf
 tools/*.allow text eol=lf
 # keep git apply context intact on Windows checkouts
 docs/model-file/drama3-top32.patch text eol=lf
+docs/model-file/drama3-batches.patch text eol=lf

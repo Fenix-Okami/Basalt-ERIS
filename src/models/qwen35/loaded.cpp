@@ -229,8 +229,8 @@ bool Loaded::plan_load(const model::LoadRequest& req, core::LoadPlan& reads, std
         return false;
     }
     if (o.decode_only) {
-        if (!moe_ || o.sessions < 1 || o.sessions > 8 || o.kv_pool || o.draft || o.vision || feature_rows_ < 2 || feature_rows_ > g.n_vocab) {
-            err = "qwen35moe: a feature head needs 1..8 fixed-cache sessions without drafting or vision";
+        if (!moe_ || o.sessions < 1 || o.sessions > (int4 ? dense::kFeatureLanes : 8) || o.kv_pool || o.draft || o.vision || feature_rows_ < 2 || feature_rows_ > g.n_vocab) {
+            err = "qwen35moe: a feature head needs 1..8 fixed-cache sessions (up to 16 for INT4) without drafting or vision";
             return false;
         }
         // The load plan and its allocation see exactly the selected FP8 rows and their scales. The pack's

@@ -87,15 +87,15 @@ packer rounds them. The NVFP4 loader expects a 1,769,616-byte stride per expert 
 scales and padding. NVFP4 describes the stored experts. The pack keeps BF16 embeddings,
 Q8_0 projections and the full 252,288-row FP8 output head with per-row scales.
 
-The shared library processes prompt rows in causal windows of eight. As in the
+Prompt windows have eight rows, or sixteen for INT4 batches above eight lanes. As in the
 [drama-rs engine](https://github.com/apiplant/drama-rs/blob/3dd8d74dc23c5d361820dbf690a74ae44b9a13d2/src/engine.rs#L361-L380),
 each window passes its attention cache and recurrent state to the next. Basalt uses its existing
 W4A16 expert path, the pack's projection format and a fixed FP16 KV cache. Each window returns all normalized
 rows. Only the last prompt row enters the FP8 head. Full windows and one-row decode steps replay
-separate CUDA graphs. A final group of two to seven rows runs without retaining another graph.
+separate CUDA graphs. A shorter final group of two or more rows runs without retaining another graph.
 
 The speech session can rearrange Q8 blocks into decode planes in place, omit the grouped
-prompt workspace and reserve scratch for the narrowest decode tile. Ordinary chat sessions retain
+prompt workspace and size scratch for the selected window. Ordinary chat sessions retain
 both weight layouts and the full head. The speech session keeps the full input embedding vocabulary
 but loads only the final 8192 FP8 output rows and their scales. That size preserves the full head's
 reduction order. The client sees only the 4097 requested scores.
@@ -147,7 +147,7 @@ The sessions share weights, with separate attention caches, convolution history 
 Gated DeltaNet state. Allocate context for the longest prompt plus the maximum number
 of rounds, including any read-ahead after EOS.
 
-1. Open a fixed width of 2 through 8 with `drama3_open_many`. For one sequence use
+1. Open 2 to 8 lanes with `drama3_open_many`, or up to 16 for INT4. For one sequence use
    `drama3_open`. Serialize calls on one CUDA stream per handle.
 2. Call `drama3_prefill_lane` with each zero-based lane and its embedded prompt. The
    output shapes match the CUDA prefill above. For a common reference use
@@ -158,14 +158,15 @@ of rounds, including any read-ahead after EOS.
    positions. Replay the caller's codebook graph and pass contiguous FP32 embeddings
    shaped `[lanes, 2048]` to `drama3_step_many`. It fills hidden rows of the same
    shape and `[lanes, 4097]` scores in the same order.
-4. Keep the shape fixed and provide valid inputs for every lane until the group
-   finishes. Discard each lane's frames from its first EOS onward. Prefill all lanes
-   again before starting another group. Release the handle with `drama3_close`.
+4. To skip completed lanes, call `drama3_step_selected` with a host array of two or more
+   distinct lane indices. Pack inputs in that order and map outputs back to the same lanes.
+   Other lanes retain their state. With one unfinished lane, keep a second lane with room
+   for more steps. Discard frames from each lane's first EOS onward. Prefill all lanes
+   before the next group and release the handle with `drama3_close`.
 
-The optional `drama3_project_q8_cuda` kernel shares a speech tower matrix across 2, 4 or
-8 rows. Capture it in the caller's graph, with a host array of device pointers and
-caller-owned workspace as described in the C header. This low-level call returns
-a CUDA status. The caller still supplies the Q8 weights and manages all audio state.
+For 2, 4, 8, 12 or 16 rows, capture `drama3_project_q8_cuda` in the caller's codebook
+graph. It shares Q8 weights across up to eight rows at a time. The caller owns the weights,
+workspace and audio state. See the [batch client guide](drama3-batches.md) for an example.
 
 ### Reusing a reference
 
@@ -232,8 +233,8 @@ The eight-row expert test uses disjoint experts to measure memory traffic. Real 
 share experts across rows.
 For each supported pack run `qwen35_drama3_session_test` with the pack path, or set `BASALT_DRAMA3_PACK`
 and run `ctest --test-dir build-drama3 -R qwen35_drama3 --output-on-failure`. The session test
-compares the Q8 products with double precision and checks widths 2, 4 and 8 against serial
-prompts and feedback, including different lengths, reference reuse, reversed slots and
+compares Q8 products with double precision and checks widths 2, 4 and 8 (also 12 and 16 for INT4) against serial
+prompts and feedback, including different lengths, reference reuse, selected lanes, reversed slots and
 context exhaustion. It checks the first semantic prediction, reset, context bounds, malformed inputs and five cached
 steps against a full token-ID prompt. It also alternates between the default and
 a nonblocking CUDA stream without host synchronization between steps.
