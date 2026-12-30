@@ -4,6 +4,10 @@
 
 **Local inference on one RTX 4090.** This experimental fork of [Basalt-Ada](https://github.com/KurrynDev13/Basalt-Ada) runs MoE models whose experts span GPU and system memory on a shared Windows desktop, alongside an opt-in [Drama 3 speech backbone](docs/model-file/drama3.md). The main LLM benchmark target is Mistral 5 Nano Preview MXFP4 on a Ryzen 9 9950X3D.
 
+![ERIS desktop with an RTX 4090, a Ryzen 9 9950X3D, four DDR5 modules and an NVMe SSD](docs/assets/eris-hardware.png)
+
+**ERIS** · RTX 4090 24 GB at 450 W · Ryzen 9 9950X3D · 192 GiB DDR5 (4 × 48 GiB at 4,200 MT/s) · Samsung 990 PRO 4 TB
+
 [Run on Windows](#run-on-windows) · [Adaptive MTP study](docs/eris-mtp.md) · [Long-context & 256K tests](docs/eris.md#live-server-results) · [Quality](docs/precision/mistral5.md#int8-prompt-products-on-ada) · [Upstream guide](docs/basalt-ada.md)
 
 ## What changed
@@ -14,15 +18,15 @@ Mistral 5's MTP draft block (layer 28, `512` experts, `top_k = 10`) skips CPU fa
 
 ERIS now runs **adaptive runtime LRU promotion on layer 28** automatically on single-card pinned-RAM runs, overlapping draft DMA behind the 72-layer verification pass and refreshing only layer 28's `4 KiB` device table slice on the next draft round. Target layers `0..27` keep their exact weighted slot budget, startup placement, and rounding.
 
-| Test (RTX 4090 450 W, 256K FP8 KV, `--spec 4`) | Stock `1ce3b0d2` | Adaptive layer-28 | Change |
+| Test (RTX 4090 450 W, 256K FP8 KV, `--spec 4`) | Previous ERIS (static draft) | Adaptive layer-28 | Change |
 |---|---:|---:|---:|
-| **Standard auto (`4,930` / `313` draft slots, S-A-A-S pooled)** | **158.0 tok/s** (`1.771` t/w) | **167.5 tok/s** (`1.810` t/w) | **+6.0%** (`+2.2%` t/w) |
+| **Standard auto (`4,930` / `313` draft slots, 4-run S-A-A-S pooled)** | **158.0 tok/s** (`1.771` t/w) | **167.5 tok/s** (`1.810` t/w) | **+6.0%** (`+2.2%` t/w) |
 | Standard auto — matched ~50 GB/s CPU RAM (`S1` vs `A2`) | 163.4 tok/s (`1.782` t/w) | **172.0 tok/s** (`1.826` t/w) | **+5.3%** (`+2.5%` t/w) |
 | Standard auto — neural 1st-match rate (warm `>100w`) | 56.1% (`56.1%`) | **59.7%** (`59.4%`) | **+3.6 pp** (`+3.3 pp`) |
 | **Tight VRAM (`--vram-reserve-mib 6144`, `~201` draft slots)** | **103.3 tok/s** (`1.568` t/w) | **109.5 tok/s** (`1.713` t/w) | **+6.0%** (`+9.2%` t/w) |
 | Tight VRAM — conversation alone (`conv`) | 78.8 tok/s (`1.567` t/w) | **88.2 tok/s** (`1.783` t/w) | **+11.9%** (`+13.8%` t/w) |
 
-On the standard S-A-A-S run, `S2_stock` hit a lower background DDR5 rate (`37.6 GB/s`), so the matched ~50 GB/s pair (`S1` vs `A2`) and hardware-independent `tok/window` / first-match metrics give the cleanest view. Under tight VRAM (simulating 256K KV slot pressure), adaptive layer-28 gained **+9.2% tokens/window** even with 29 fewer slots and 5.4% slower CPU RAM. [Full method, notes and raw TSV](docs/eris-mtp.md)
+The baseline (`Previous ERIS`, commit `1ce3b0d2`) is Basalt-ERIS immediately before this change—same INT8 prompts, 131K checkpoints, and weighted slot counts, but with static file-order draft experts (`0..N-1`). On the standard 4-run test, the second baseline pass (`S2`) hit a lower background DDR5 rate (`37.6 GB/s`), so the matched ~50 GB/s pair (`S1` vs `A2`) and hardware-independent `tok/window` / first-match metrics give the cleanest view. Under tight VRAM (simulating 256K KV slot pressure), adaptive layer-28 gained **+9.2% tokens/window** even with 29 fewer slots and 5.4% slower CPU RAM. [Full method, notes and raw TSV](docs/eris-mtp.md)
 
 ### Long-context prompts & checkpoints
 
@@ -49,14 +53,10 @@ On the standard S-A-A-S run, `S2_stock` hit a lower background DDR5 rate (`37.6 
 
 Open the [local console](http://127.0.0.1:8080/). Adaptive layer-28 draft LRU activates automatically on single-card pinned-RAM runs with `spec: 4` (check the startup log for `draft experts: adaptive LRU active on layer 28`).
 
-## Test machine
-
-![ERIS desktop with an RTX 4090, a Ryzen 9 9950X3D, four DDR5 modules and an NVMe SSD](docs/assets/eris-hardware.png)
-
-**RTX 4090 24 GB at 450 W** · Ryzen 9 9950X3D · 192 GiB DDR5 (4 × 48 GiB at 4,200 MT/s) · Samsung 990 PRO 4 TB
+## Does 3D V-Cache help?
 
 <details>
-<summary>Did 3D V-Cache help?</summary>
+<summary>Ryzen 9 9950X3D L3 layout and 128K affinity tests</summary>
 
 The two chiplets have 96 MiB and 32 MiB of L3. In the [128K affinity tests](docs/eris.md#3d-v-cache-and-expert-traffic-on-short-prompts), pinning workers to the larger cache gained 3.5% with two threads per core and lost 1.4% with one. Scheduling changed alongside cache access, so CPU affinity stays automatic.
 

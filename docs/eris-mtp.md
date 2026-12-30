@@ -28,7 +28,7 @@ Adaptive layer-28 LRU reuses the existing `ExpertTier` slot allocation (`kLayerS
 
 ## Standard 256K S-A-A-S
 
-Four fresh starts in mirrored **S → A → A → S** order on the exact same desktop state (`4,930` starting GPU slots, `313` draft slots, 450 W, seed 1):
+Four fresh starts in mirrored **S → A → A → S** order on the exact same desktop state (`4,930` starting GPU slots, `313` draft slots, 450 W, seed 1). The `S` (**static baseline**) runs use the immediately preceding Basalt-ERIS commit (`1ce3b0d2` — same INT8 prompts, 131K checkpoints, and weighted slot budget, with static file-order layer-28 draft experts); the `A` runs add adaptive layer-28 LRU:
 
 ```powershell
 .\bin\basalt-bench.exe --model "D:\GenAI\LLM Models\Basalt\Mistral-5-Nano-Preview-MXFP4.basalt" -t conv,struct,prose -p 16384 -r 1 --seed 1 --gpu 0 -o json -- --kv fp8 --max-context 262144 --spec 4
@@ -36,11 +36,11 @@ Four fresh starts in mirrored **S → A → A → S** order on the exact same de
 
 | Run | Build | `conv` tok/s (`tok/w`) | `prose` tok/s (`tok/w`) | Pooled text tok/s (`tok/w`) | 1st match (warm `>100w`) | `struct` tok/s | `pp16384` eng t/s | CPU RAM | Promoted |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| `S1_stock` | `1ce3b0d2` | 151.8 (`1.893`) | 176.8 (`1.684`) | 163.4 (`1.782`) | 56.7% (`56.2%`) | 774.0 | 9,426 | 49.8 GB/s | 22,831 |
+| `S1_stock` | Previous ERIS (`1ce3b0d2`, static) | 151.8 (`1.893`) | 176.8 (`1.684`) | 163.4 (`1.782`) | 56.7% (`56.2%`) | 774.0 | 9,426 | 49.8 GB/s | 22,831 |
 | `A1_adaptive` | Adaptive L28 | 151.6 (`1.852`) | 177.0 (`1.742`) | 163.3 (`1.795`) | **58.9%** (`59.0%`) | 750.1 | 9,468 | 47.7 GB/s | 22,995 |
 | `A2_adaptive` | Adaptive L28 | **165.7** (`1.958`) | **179.0** (`1.709`) | **172.0** (`1.826`) | **60.5%** (`59.8%`) | **835.6** | **9,493** | 50.2 GB/s | 21,753 |
-| `S2_stock` | `1ce3b0d2` | 144.0 (`1.790`) | 163.1 (`1.734`) | 152.9 (`1.760`) | 55.6% (`56.1%`) | 683.0 | 9,343 | 37.6 GB/s | 22,849 |
-| **Stock pooled** | `S1 + S2` | 147.8 | 169.7 | 158.0 (`1.771`) | 56.1% (`56.1%`) | 725.7 | 9,385 | 43.7 avg | 22,840 avg |
+| `S2_stock` | Previous ERIS (`1ce3b0d2`, static) | 144.0 (`1.790`) | 163.1 (`1.734`) | 152.9 (`1.760`) | 55.6% (`56.1%`) | 683.0 | 9,343 | 37.6 GB/s | 22,849 |
+| **Baseline pooled** | `S1 + S2` | 147.8 | 169.7 | 158.0 (`1.771`) | 56.1% (`56.1%`) | 725.7 | 9,385 | 43.7 avg | 22,840 avg |
 | **Adaptive pooled** | `A1 + A2` | **158.4** | **177.9** | **167.5** (`1.810`) | **59.7%** (`59.4%`) | **790.5** | **9,481** | 49.0 avg | 22,374 avg |
 
 **Notes and variance check:**
@@ -69,5 +69,5 @@ With `29` fewer GPU slots and `5.4%` lower CPU RAM bandwidth during `A1_tight`, 
 - All raw per-request rows are recorded in [eris-mtp.tsv](eris-mtp.tsv).
 - CPU unit tests verified: `tier_policy_test`, `tier_homes_test`, `tier_split_test`, `mistral5_experts_learn_test`, `residency_test`, and `shipped_profiles_test` (with `mistral5-72x512.prof` split coverage).
 - Target-layer weights, slot counts, and rounding are unchanged; no separate KLD quality suite was re-run for this commit beyond the validated [INT8 prompt quality checks](precision/mistral5.md#int8-prompt-products-on-ada).
-- Tested control binary (`1ce3b0d2` stock): SHA-256 `13b1999138ee5500497cfd860e06eaf8dd3d2cdc5fc596d5b4333ad3a5062e50`.
+- Tested baseline binary (`1ce3b0d2`, static file-order layer-28): SHA-256 `13b1999138ee5500497cfd860e06eaf8dd3d2cdc5fc596d5b4333ad3a5062e50`.
 - Tested adaptive binary: SHA-256 `3daf3468dd9d307e53148345097f1e2063e17e86d286c609801a680960551705` (final clean rebuild after removing temporary control binary: `84fcf7320439afe6ab595dee87c0d4facbbd5ffabe6e3dde07ffc6c263296e94`).
