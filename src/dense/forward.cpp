@@ -82,13 +82,13 @@ bool launch_window(Model& m, SessionState& st, const int32_t* tokens, int T, int
     if (m.ws_done) cudaStreamWaitEvent(s, m.ws_done, 0);
     rec_wait(m, s);
     if (rows) {
-        // All three rotary positions equal the cache position. Read those scalars and the one-row
-        // bounds from the device's immutable row numbers so queued steps never borrow host buffers.
+        // The fixed graph reads positions and length from the same buffers for every window.
         kernels::MappedSegs segs{};
-        segs.add(b.bounds, b.iota, 2);
+        segs.add(b.bounds, b.iota, 1);
+        segs.add(b.bounds + 1, b.iota + T, 1);
         segs.add(b.pos0, b.iota + pos, 1);
         segs.add(b.pos0 + 1, b.iota, 1);
-        for (int d = 0; d < 3; ++d) segs.add(b.pos + d, b.iota + pos, 1);
+        segs.add(b.pos, b.feature_pos + 3 * pos, 3 * T);
         kernels::copy_i32_segs_from_mapped(segs, s);
     } else {
         const int32_t bounds[2] = {0, T}, first[2] = {(int32_t) pos, 0};
@@ -98,22 +98,23 @@ bool launch_window(Model& m, SessionState& st, const int32_t* tokens, int T, int
     if (tokens) cudaMemcpyAsync(b.tok, tokens, (size_t) T * sizeof(int32_t), cudaMemcpyHostToDevice, s);
     if (!rows) cudaMemcpyAsync(b.pos, pos3, (size_t) T * 3 * sizeof(int32_t), cudaMemcpyHostToDevice, s);
     if (rows) {
-        if (tokens) embed_rows(m, b.tok, 1, s);
+        if (tokens) embed_rows(m, b.tok, T, s);
         else {
             const float* embedding = rows->embeddings + (pos - rows->pos) * m.g.n_embd;
+            const int64_t values = (int64_t) T * m.g.n_embd;
             if (!rows->device) {
-                const auto e = cudaMemcpyAsync(b.tmp, embedding, (size_t) m.g.n_embd * sizeof(float), cudaMemcpyHostToDevice, s);
+                const auto e = cudaMemcpyAsync(b.tmp, embedding, values * sizeof(float), cudaMemcpyHostToDevice, s);
                 if (e != cudaSuccess) return cuda_fail("dense embedding", e);
                 embedding = b.tmp;
             }
-            kernels::to_bf16(embedding, b.x, m.g.n_embd, s);
+            kernels::to_bf16(embedding, b.x, values, s);
         }
     }
     // a one-row window writes the other state buffer (st.alt_ready); the graph is the one of the buffer in use
     st.alt_ready = kOneRowAlt && T == 1 && st.gdn_alt != nullptr;
     st.rec_row = 0;   // a lone window's GDN rows from the window scratch's first row
-    // Slot zero holds the one-row feature graph. Token windows always have at least one row.
-    cudaGraphExec_t& wg = (tree ? st.tree_wg : st.wg)[st.gdn != st.gdn_first ? 1 : 0][rows ? 0 : T];
+    // Feature sessions run only feature windows. Token sessions run only token windows.
+    cudaGraphExec_t& wg = (tree ? st.tree_wg : st.wg)[st.gdn != st.gdn_first ? 1 : 0][T];
     if (wg) {
         if (const cudaError_t e = core::window_sync::timed_graph_launch(wg, s); e != cudaSuccess) return cuda_fail("dense window graph", e);
         return cuda_ok("dense window", err);
@@ -125,6 +126,8 @@ bool launch_window(Model& m, SessionState& st, const int32_t* tokens, int T, int
     if (!split) {
         window_body(m, st, T, pos, tree, rows != nullptr);
         if (!cuda_ok("dense window", err)) return false;
+        // A prompt can have one short tail. Only retain graphs for full windows and single steps.
+        if (rows && T > 1 && T != m.rows) return true;
     }
     cudaGraph_t graph = nullptr;
     if (const cudaError_t e = cudaStreamBeginCapture(s, cudaStreamCaptureModeRelaxed); e != cudaSuccess)
@@ -183,18 +186,22 @@ model::Result Session::features(const FeatureRows& rows) {
     } drain{stream};
     std::string err;
     const size_t H = g_.n_embd;
-    for (int i = 0; i < rows.count; ++i) {
+    for (int i = 0; i < rows.count;) {
+        const int T = std::min(m_.rows, rows.count - i);
         const auto pos = rows.pos + i;
         if (auto r = settle(pos); !r.ok()) return r;
         const auto* token = rows.tokens ? rows.tokens + i : nullptr;
-        if (!launch_window(m_, st_, token, 1, pos, nullptr, err, nullptr, &rows)) return fail(err);
-        if (auto e = cudaMemcpyAsync(rows.hidden + i * H, m_.ws.xn, H * sizeof(float), kind, stream); e != cudaSuccess)
+        if (!launch_window(m_, st_, token, T, pos, nullptr, err, nullptr, &rows)) return fail(err);
+        if (auto e = cudaMemcpyAsync(rows.hidden + i * H, m_.ws.xn, T * H * sizeof(float), kind, stream); e != cudaSuccess)
             return fail(std::string("dense feature hidden: ") + cudaGetErrorString(e));
         pend_pos_ = pos;
-        pend_T_ = 1;
+        pend_T_ = T;
+        i += T;
     }
     if (rows.logits[0].count || rows.logits[1].count) {
-        prod(m_, m_.wd.head, m_.ws.xq, st_.logits, 1, stream);
+        // norm_pack leaves contiguous BF16 rows. Only the final one needs a vocabulary projection.
+        const auto* last = static_cast<const uint16_t*>(m_.ws.xq) + (pend_T_ - 1) * H;
+        prod(m_, m_.wd.head, last, st_.logits, 1, stream);
         if (!cuda_ok("dense feature head", err)) return fail(err);
         for (const auto& s : rows.logits) {
             if (!s.count) continue;

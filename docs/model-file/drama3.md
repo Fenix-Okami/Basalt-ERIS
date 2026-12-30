@@ -50,9 +50,14 @@ packer rounds them. The Qwen loader expects a 1,769,616-byte stride per expert i
 scales and padding. NVFP4 describes the stored experts. The pack keeps BF16 embeddings,
 Q8_0 projections and the full 252,288-row FP8 output head with per-row scales.
 
-The shared library processes every row through the same one-row decode graph, including the
-prompt. It uses the existing W4A16 expert path and a fixed FP16 KV cache. Since this session
-never runs prompt chunks, it can rearrange Q8 blocks into decode planes in place, omit the grouped
+The shared library processes prompt rows in causal windows of eight. As in the
+[drama-rs engine](https://github.com/apiplant/drama-rs/blob/3dd8d74dc23c5d361820dbf690a74ae44b9a13d2/src/engine.rs#L361-L380),
+each window passes its attention cache and recurrent state to the next. Basalt uses its existing
+W4A16 expert path, Q8 projections and a fixed FP16 KV cache. Each window returns all normalized
+rows. Only the last prompt row enters the FP8 head. Full windows and one-row decode steps replay
+separate CUDA graphs. A final group of two to seven rows runs without retaining another graph.
+
+The speech session can rearrange Q8 blocks into decode planes in place, omit the grouped
 prompt workspace and reserve scratch for the narrowest decode tile. Ordinary chat sessions retain
 both weight layouts and the full head. The speech session keeps the full input embedding vocabulary
 but loads only the final 8192 FP8 output rows and their scales. That size preserves the full head's
@@ -106,6 +111,8 @@ On an idle GPU run `qwen35_drama3_session_test` with the pack path, or set `BASA
 and run `ctest --test-dir build-drama3 -R qwen35_drama3 --output-on-failure`. The session test
 checks the first semantic prediction, reset, context bounds, malformed inputs and five cached
 steps against a full token-ID prompt. It checks CUDA buffers on a default and a nonblocking stream.
+Each embedded prefix of the 23-row fixture must produce the same hidden rows and final scores as
+one-row decoding. A subsequent step checks the cache across both full and partial windows.
 
 For a numerical comparison, use [Fish's prompt builder](https://github.com/fishaudio/fish-speech/blob/0f8a12e8a651062fdee9c33a894bdccd3a8513f1/fish_speech/models/text2semantic/fish_omni/generate.py)
 and encode each segment separately. Compare the final hidden state and first-frame scores
@@ -119,5 +126,12 @@ was 0.000456 nats. All 23 hidden rows and all 4097 final scores matched exactly 
 token prompt and 18 embedded rows followed by five cached steps on the host and with CUDA buffers.
 The measured increase in GPU memory from before loading to after prefill fell from 19,935 MiB to
 19,226 MiB when using the smaller resident head and decode workspace. These were separate runs
-on Windows with the same pack. This fixture checks the backbone only. Test the full speech pipeline
-separately with the audio modules loaded.
+of the one-row version on Windows with the same pack.
+
+In an A-B-B-A check on an RTX 4090 at 450 W, the one-row and eight-row builds produced identical
+FP32 bytes for a synthetic 302-row prompt and 128 fixed continuation embeddings. The comparison
+covered all 430 hidden vectors and 129 score vectors. Average first prefill time after loading
+fell from 1269 to 269 ms. The first 128 steps averaged 4.17 and 4.21 ms per step, respectively.
+The eight-row build first captured its one-row graph during continuation. Warm steps averaged
+4.18 ms for both builds. This check used a 1082-row context with all experts on the GPU.
+Measure speech generation separately with the codebook decoder and codec loaded.

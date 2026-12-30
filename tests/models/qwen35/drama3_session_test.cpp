@@ -13,6 +13,7 @@
 #include <limits>
 #include <memory>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 namespace {
@@ -27,6 +28,28 @@ void check(int status) {
 
 void gpu(cudaError_t e) {
     if (e != cudaSuccess) throw std::runtime_error(cudaGetErrorString(e));
+}
+
+// Hold the input fixed and vary only the widths and boundaries of the causal windows.
+void check_prefixes(Drama3Session* h, const std::vector<float>& rows, const std::vector<float>& hidden,
+                    const std::array<float, 4097>& logits) {
+    std::vector<float> single(rows.size()), batch(rows.size());
+    std::vector<std::array<float, 4097>> scores(n);
+    check(drama3_prefill_embeddings(h, rows.data(), 1, single.data(), scores[0].data()));
+    for (int i = 1; i < n; ++i)
+        check(drama3_step(h, rows.data() + i * width, single.data() + i * width, scores[i].data()));
+    if (single != hidden || scores.back() != logits) throw std::runtime_error("single steps differ from token prefill");
+    std::array<float, 4097> actual{};
+    for (int count = 2; count <= n; ++count) {
+        check(drama3_prefill_embeddings(h, rows.data(), count, batch.data(), actual.data()));
+        if (!std::equal(batch.begin(), batch.begin() + count * width, single.begin()) || actual != scores[count - 1])
+            throw std::runtime_error("prefill differs from single steps at length " + std::to_string(count));
+        if (count == n) continue;
+        check(drama3_step(h, rows.data() + count * width, batch.data() + count * width, actual.data()));
+        if (!std::equal(batch.begin() + count * width, batch.begin() + (count + 1) * width, single.begin() + count * width) ||
+            actual != scores[count])
+            throw std::runtime_error("continuation differs after prefix of length " + std::to_string(count));
+    }
 }
 
 // Inputs and outputs are ordered only by the caller's stream. The five cached steps have no host wait.
@@ -107,12 +130,13 @@ int main(int argc, char** argv) try {
     if (hidden != cached || logits != scores) throw std::runtime_error("cached feedback differs from the token prompt");
     if (!drama3_step(h.get(), rows.data(), cached.data(), scores.data()))
         throw std::runtime_error("accepted a step beyond the context");
+    check_prefixes(h.get(), rows, hidden, logits);
     cuda_rows(h.get(), rows, hidden, logits, false);
     cuda_rows(h.get(), rows, hidden, logits, true);
     rows[0] = std::numeric_limits<float>::quiet_NaN();
     if (!drama3_prefill_embeddings(h.get(), rows.data(), 1, cached.data(), scores.data()))
         throw std::runtime_error("accepted a non-finite embedding");
-    std::printf("ok: %d hidden rows and %zu scores, token 250147, host and both CUDA streams agree\n", n, scores.size());
+    std::printf("ok: %d prefixes, continuations and %zu scores, token 250147, host and both CUDA streams agree\n", n, scores.size());
     return 0;
 } catch (const std::exception& e) {
     std::fprintf(stderr, "Drama 3 session: %s\n", e.what());
