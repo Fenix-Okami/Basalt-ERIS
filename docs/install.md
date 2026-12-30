@@ -50,16 +50,20 @@ and check that the name does not end in `.txt`. Paste the following into the fil
 }
 ```
 
-| System | Start the server |
-| --- | --- |
-| Windows | `.\bin\basalt.exe serve --config basalt_config.json` |
-| Linux | `./bin/basalt serve --config basalt_config.json` |
+Run the [configuration check](configuration/config-check.md) first. Fix any reported settings before starting the server.
+
+| System | Check the file | Start the server |
+| --- | --- | --- |
+| Windows | `.\bin\basalt.exe config check basalt_config.json` | `.\bin\basalt.exe serve --config basalt_config.json` |
+| Linux | `./bin/basalt config check basalt_config.json` | `./bin/basalt serve --config basalt_config.json` |
 
 ## 4. Check that it works
 
 Leave the terminal open. Visit <http://127.0.0.1:8080/health> in a browser. The server can answer before the
 weights are ready. Refresh until `loaded` is true. If the server exits, look for the first error in the terminal.
 For a missing pack, check the filename inside `models` against the path in the JSON file.
+
+Open the [web console](console.md) at <http://127.0.0.1:8080> and send a message.
 
 Set your OpenAI-compatible client's base URL to `http://127.0.0.1:8080/v1` and model to `qwen4`.
 Or send the [sample request](basalt-ada.md#quick-start) from a second terminal. Stop the server with Ctrl+C
