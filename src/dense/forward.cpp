@@ -240,6 +240,17 @@ model::Result decode_features(model::ModelSession& session, const FeatureRows& r
     return dense ? dense->features(rows) : fail("feature rows require a dense session");
 }
 
+model::Result read_expert_uses(model::ModelSession& session, uint32_t* counts, size_t n) {
+    auto* dense = dynamic_cast<Session*>(&session);
+    if (!dense || !counts) return fail("expert counters require a dense session");
+    const auto& layers = dense->m_.w.layers;
+    if (layers.empty() || !layers[0].expert_uses || n != layers.size() * dense->m_.g.moe_experts)
+        return fail("no expert counters of this size");
+    if (auto e = cudaMemcpy(counts, layers[0].expert_uses, n * sizeof *counts, cudaMemcpyDeviceToHost); e != cudaSuccess)
+        return fail(std::string("expert counters: ") + cudaGetErrorString(e));
+    return {};
+}
+
 model::Result step_feature_batch(model::ModelSession* const* sessions, int count, const int* pos, const FeatureRows& rows) {
     if (!sessions || !pos || count < 2 || count > kFeatureLanes || rows.count != count || rows.tokens || !rows.device || !rows.embeddings || !rows.hidden)
         return fail("invalid feature batch");

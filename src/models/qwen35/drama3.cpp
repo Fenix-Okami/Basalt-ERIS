@@ -3,6 +3,7 @@
 #include "basalt/artifact/gguf_reader.hpp"
 #include "basalt/core/checkpoint_transfer.hpp"
 #include "basalt/core/cuda_cc.hpp"
+#include "basalt/core/load_progress.hpp"
 #include "basalt/core/model_file.hpp"
 #include "basalt/core/on_device.hpp"
 #include "basalt/dense/model.hpp"
@@ -14,6 +15,7 @@
 #include <cstring>
 #include <memory>
 #include <stdexcept>
+#include <tuple>
 #include <vector>
 
 namespace {
@@ -83,6 +85,18 @@ struct Drama3Session {
 };
 
 extern "C" const char* drama3_error(void) { return last_error; }
+
+extern "C" void drama3_load_progress(uint64_t* done, uint64_t* total) {
+    std::tie(*done, *total) = basalt::core::LoadProgress::bytes();
+}
+
+extern "C" int drama3_expert_uses(Drama3Session* h, uint32_t* counts, int n) {
+    return checked([&] {
+        require(h && counts && n > 0, "expected a session and room for its counters");
+        const basalt::core::OnDevice on(h->device);
+        check(basalt::dense::read_expert_uses(*h->started.sessions[0], counts, (size_t) n));
+    });
+}
 
 static Drama3Session* open_sessions(const char* pack, int context, int device, int count) {
     using namespace basalt;

@@ -373,7 +373,7 @@ static inline void moe_apply(Model& m, const Layer& L, uint16_t* resid, const fl
         const float* x = xn + (size_t) t0 * H;
         if (chunk) kernels::bf16_rows_dot(x, L.router, ms.logits, n, ld, H, s);   // a chunk: the tensor-core projection
         else kernels::moe::router(x, L.router, n, H, ld, ms.logits, ld, s);
-        kernels::moe::top_k(ms.logits, ld, n, E, K, ms.idx, ms.wgt, s);
+        kernels::moe::top_k(ms.logits, ld, n, E, K, ms.idx, ms.wgt, s, L.expert_uses);
         if (chunk) {   // a chunk: the pairs by expert through two FP4 block-scaled products
             namespace fp4 = prefill::fp4;
             const int pairs = n * K;

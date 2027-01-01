@@ -8,6 +8,8 @@ EXPORTS
     drama3_project_q8_cuda
     drama3_close
     drama3_error
+    drama3_load_progress
+    drama3_expert_uses
     drama3_prefill
     drama3_prefill_embeddings
     drama3_step

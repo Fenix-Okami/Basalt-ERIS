@@ -834,6 +834,16 @@ ModelPtr make_model(const Geometry& g, const Weights& w, const Options& o, std::
         m->kv8.ks = (uint16_t*) (m->kv8.v + cells);
         m->kv8.vs = m->kv8.ks + cells / 64;
     }
+    if (o.decode_only && g.moe_experts > 0) {   // before decode_planes, whose layers carry the pointers
+        const size_t E = (size_t) g.moe_experts, bytes = m->w.layers.size() * E * sizeof(uint32_t);
+        void* p = nullptr;
+        if (cudaMalloc(&p, bytes) != cudaSuccess || cudaMemset(p, 0, bytes) != cudaSuccess) {
+            err = o.arch + ": out of device memory for the experts' counters";
+            return nullptr;
+        }
+        m->owned.push_back(p);
+        for (size_t il = 0; il < m->w.layers.size(); ++il) m->w.layers[il].expert_uses = static_cast<uint32_t*>(p) + il * E;
+    }
     if (!decode_drafter(*m, err) || !decode_planes(*m, err)) return nullptr;
     if (!m->ready_products(err) || cudaDeviceSynchronize() != cudaSuccess) {
         if (err.empty()) err = o.arch + ": readying the products failed";

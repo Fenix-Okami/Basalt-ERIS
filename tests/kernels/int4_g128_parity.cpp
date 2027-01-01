@@ -192,8 +192,12 @@ void routing() {
     for (int k = 0; k < K; ++k) scores[2 * ld + 31 + 32 * k] = 2.0f;
     Buffer<float> logits(scores), weights(3 * K);
     Buffer<int32_t> ids(3 * K);
-    moe::top_k(logits.p, ld, 3, E, K, ids.p, weights.p, nullptr);
+    Buffer<uint32_t> uses(std::vector<uint32_t>(E, 1));
+    moe::top_k(logits.p, ld, 3, E, K, ids.p, weights.p, nullptr, uses.p);
     const auto id = ids.read();
+    std::vector<uint32_t> chosen(E, 1);
+    for (const auto e : id) ++chosen[e];
+    if (uses.read() != chosen) throw std::runtime_error("expert counters differ from the choices");
     const auto wt = weights.read();
     for (int k = 0; k < K; ++k) {
         if (id[k] != k || wt[k] != 0.125f || id[K + k] != (k == 0 ? 191 : k - 1) ||

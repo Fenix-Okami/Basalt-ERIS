@@ -255,6 +255,12 @@ void check_batches(Handle& serial, const char* path, const std::vector<float>& r
             bad[1] = count;
             if (!selected(bad, 2)) throw std::runtime_error("accepted out-of-range speech lane");
             for (int j = 0; j < steps; ++j) {
+                if (pass && j == 1) {   // a lane that starts a new sequence between steps leaves the others as they were
+                    const auto& f = fixture(0);
+                    const int rows_read = f.prompt + j;
+                    gpu(cudaMemcpyAsync(x, f.input.data(), rows_read * width * sizeof(float), cudaMemcpyHostToDevice, st));
+                    check(drama3_prefill_lane(h.get(), 0, x, rows_read, y, z, st));
+                }
                 // Split the middle step into disjoint sets, then resume the original batch.
                 const int groups = (j == 1 && count >= 4) ? 2 : 1;
                 for (int part = 0; part < groups; ++part) {
@@ -329,7 +335,19 @@ int main(int argc, char** argv) try {
     const int32_t invalid = -1;
     if (!drama3_prefill(h.get(), &invalid, 1, cached.data(), scores.data()))
         throw std::runtime_error("accepted an invalid token");
+    std::vector<uint32_t> uses(40 * 256), before(uses.size());
+    check(drama3_expert_uses(h.get(), before.data(), (int) before.size()));
     check(drama3_prefill(h.get(), ids, n, hidden.data(), logits.data()));
+    check(drama3_expert_uses(h.get(), uses.data(), (int) uses.size()));
+    for (int il = 0; il < 40; ++il) {
+        uint32_t chosen = 0;
+        for (int e = il * 256; e < (il + 1) * 256; ++e) chosen += uses[e] - before[e];
+        if (chosen != 8 * n) throw std::runtime_error("a layer's expert counters differ from eight choices a row");
+    }
+    if (!drama3_expert_uses(h.get(), uses.data(), 256)) throw std::runtime_error("accepted a wrong number of counters");
+    uint64_t placed = 0, total = 0;
+    drama3_load_progress(&placed, &total);
+    if (!total || placed != total) throw std::runtime_error("a finished load reports other progress than its total");
     const auto top = std::max_element(logits.begin(), logits.end()) - logits.begin();
     if (top != 1 + 250147 - 248099) throw std::runtime_error("first semantic prediction differs from the CPU fixture");
     constexpr int prefix = n - 5;

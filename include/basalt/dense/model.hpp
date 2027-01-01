@@ -69,6 +69,7 @@ struct Layer {
     const uint16_t* router = nullptr;
     const uint8_t* experts = nullptr;
     const unsigned long long* expert_blobs = nullptr;   ///< device [moe_experts]: each expert's blob address (moe_plan's)
+    uint32_t* expert_uses = nullptr;    ///< with Options::decode_only, device [moe_experts]: how often the router chose each
 };
 
 /// The drafter layer a pack may carry (multi-token prediction): fc(concat(norm_e(embed(next)), norm_h(hidden))),
@@ -203,6 +204,8 @@ constexpr int kFeatureLanes = 16;
 /// Independent feature sequences, one contiguous input/output row per fixed-cache session.
 model::Result step_feature_batch(model::ModelSession* const* sessions, int count, const int* positions,
                                  const FeatureRows& rows);
+/// How often the router chose each expert since the start, [layers][experts] in host memory. Callable between steps.
+model::Result read_expert_uses(model::ModelSession& session, uint32_t* counts, size_t n);
 /// With the KV pool, once every session is made: the prompt workspaces placed, then the pool sized from the device memory
 /// left past `reserve` bytes and the spare the batch windows' graphs take; it holds one session of the whole context and the
 /// floor --kv-pool asks for the slots asked (kv_floor_shape) beside their graphs, or fails (core::kv_pool_context_refusal,

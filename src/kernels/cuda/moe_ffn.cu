@@ -55,7 +55,7 @@ __device__ __forceinline__ void select_eight(const float* p, int lane, int32_t* 
 
 // softmax and the n_used largest of a token's logits (a block of 256 threads per token)
 __global__ void top_k_kernel(const float* __restrict__ logits, int ld, int n_expert, int n_used, int32_t* __restrict__ idx,
-                             float* __restrict__ wgt) {
+                             float* __restrict__ wgt, uint32_t* uses) {
     __shared__ float p[kMaxExperts];
     __shared__ float red[32];
     __shared__ float top_v[kMaxUsed];
@@ -89,6 +89,7 @@ __global__ void top_k_kernel(const float* __restrict__ logits, int ld, int n_exp
     __syncthreads();
     if (n_expert == 256 && n_used == 8) {
         if (tid < 32) select_eight(p, lane, idx + 8 * t, wgt + 8 * t);
+        if (uses && tid < 8) atomicAdd(uses + idx[8 * t + tid], 1u);
         return;
     }
     if (tid < 32) {   // n_used rounds of arg-max over the warp's slice of the probabilities, ties to the lower expert
@@ -114,6 +115,7 @@ __global__ void top_k_kernel(const float* __restrict__ logits, int ld, int n_exp
             for (int k = 0; k < n_used; ++k) {
                 idx[(size_t) t * n_used + k] = top_i[k];
                 wgt[(size_t) t * n_used + k] = top_v[k] * inv;
+                if (uses) atomicAdd(uses + top_i[k], 1u);
             }
         }
     }
@@ -231,13 +233,14 @@ void router(const float* x, const uint16_t* w, int T, int hidden, int rows, floa
     check("moe router");
 }
 
-void top_k(const float* logits, int ld, int T, int n_expert, int n_used, int32_t* idx, float* wgt, void* stream) {
+void top_k(const float* logits, int ld, int T, int n_expert, int n_used, int32_t* idx, float* wgt, void* stream,
+           uint32_t* uses) {
     if (T <= 0) return;
     if (n_expert > kMaxExperts || n_used > kMaxUsed || n_used > n_expert) {
         basalt::log::error("basalt", "moe top_k: %d experts, %d used", n_expert, n_used);
         std::abort();
     }
-    launch_pdl(top_k_kernel, dim3(T), dim3(256), 0, (cudaStream_t) stream, logits, ld, n_expert, n_used, idx, wgt);
+    launch_pdl(top_k_kernel, dim3(T), dim3(256), 0, (cudaStream_t) stream, logits, ld, n_expert, n_used, idx, wgt, uses);
     check("moe top_k");
 }
 
