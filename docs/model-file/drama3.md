@@ -158,10 +158,9 @@ of rounds, including any read-ahead after EOS.
    positions. Replay the caller's codebook graph and pass contiguous FP32 embeddings
    shaped `[lanes, 2048]` to `drama3_step_many`. It fills hidden rows of the same
    shape and `[lanes, 4097]` scores in the same order.
-4. To skip completed lanes, call `drama3_step_selected` with a host array of two or more
+4. To skip completed lanes, call `drama3_step_selected` with a host array of
    distinct lane indices. Pack inputs in that order and map outputs back to the same lanes.
-   Other lanes retain their state. With one unfinished lane, keep a second lane with room
-   for more steps. Discard frames from each lane's first EOS onward. Prefill all lanes
+   Other lanes retain their state. Discard frames from each lane's first EOS onward. Prefill all lanes
    before the next group and release the handle with `drama3_close`.
 
 For 2, 4, 8, 12 or 16 rows, capture `drama3_project_q8_cuda` in the caller's codebook

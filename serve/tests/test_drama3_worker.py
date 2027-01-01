@@ -23,11 +23,11 @@ class Batch:
     def prefill(self, i, prompt, seed):
         self.lanes[i] = [len(prompt), seed, 0]
 
-    def advance(self, width, busy, at, count):
+    def advance(self, lanes, busy, at, count):
         self.gate.wait(10)
-        self.widths.append(width)
+        self.widths.append(len(lanes))
         out = np.full((4, count, 11), -1, np.int32)
-        for i in range(width):
+        for i in lanes:
             rows, seed, done = self.lanes[i]
             assert done == at[i] and rows + done + count <= CONTEXT, "a lane left its context"
             for k in range(count):
@@ -120,10 +120,21 @@ class Worker(unittest.TestCase):
         self.assertEqual(self.until(2, "start")[0]["start"], 1)
 
     def test_a_long_rest_keeps_the_idle_lane_in_its_context(self):
-        for n in range(8):          # the lane beside it is never used and must be read anew
-            self.ask(n, seed=20, rows=2)
-            self.until(n, "stats")
-        self.assertEqual(set(self.batch.widths), {2})
+        for n in range(0, 12, 3):   # the fourth lane is never used and must be read anew
+            self.batch.gate.clear()
+            for k in range(n, n + 3):
+                self.ask(k, seed=20, rows=2)
+            self.ask(100 + n, seed=1, rows=CONTEXT)
+            self.until(100 + n, "error")      # so all three are there
+            self.batch.gate.set()
+            for k in range(n, n + 3):
+                self.until(k, "stats")
+        self.assertGreater(4 * self.batch.widths.count(4), CONTEXT)
+
+    def test_a_request_alone_steps_by_itself(self):
+        self.ask(1, seed=20, rows=2)
+        self.until(1, "stats")
+        self.assertEqual(set(self.batch.widths), {1})
 
     def test_cancelled_and_refused_requests_leave_the_rest_alone(self):
         self.batch.gate.clear()

@@ -36,7 +36,7 @@ int drama3_prefill_lane(Drama3Session* session, int lane, const float* rows, int
 int drama3_prefill_lane_cached(Drama3Session* session, int lane, const float* rows, int n, int prefix,
                                float* hidden, float* scores, void* stream, int* reused);
 int drama3_step_many(Drama3Session* session, const float* rows, float* hidden, float* scores, void* stream);
-// To drain a batch, advance only the listed lanes. Pass 2..count distinct zero-based
+// To drain a batch, advance only the listed lanes. Pass 1..count distinct zero-based
 // indices in host memory. Device input and output rows are packed in that order.
 // The remaining lanes keep their current positions, KV cells and recurrent states.
 int drama3_step_selected(Drama3Session* session, const int* indices, int n, const float* rows,

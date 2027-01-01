@@ -95,14 +95,15 @@ class Lanes:
 
     def _block(self):
         busy = [i for i, take in enumerate(self.takes) if take is not None]
-        width = next(n for n in self.batch.graphs if n > busy[-1])
-        for i in range(width):                  # a lane without a request steps along, its output is dropped
+        # a take alone steps by itself. Between busy lanes, one without a request steps along, its output is dropped
+        lanes = busy if len(busy) == 1 else range(next(n for n in self.batch.graphs if n > busy[-1]))
+        for i in lanes:
             if not self.room[i]:
                 self._prefill(i, self.pad, 0)
         left = max(self.takes[i].limit - self.takes[i].frames for i in busy)
-        count = min(BLOCK, left, *self.room[:width])
-        rows = self.batch.advance(width, busy, self.at, count)
-        for i in range(width):
+        count = min(BLOCK, left, *(self.room[i] for i in lanes))
+        rows = self.batch.advance(lanes, busy, self.at, count)
+        for i in lanes:
             self.room[i] -= count
             self.at[i] += count
         for i in busy:
@@ -217,10 +218,15 @@ def serve(cfg, lines, send):
     from stream_codec import CodecWorker, MemoryAudio, RustCodec
 
     class CardBatch(Batch):
-        def advance(self, width, busy, at, count):
-            """Step `width` lanes `count` times. Returns the new frames, of the `busy` lanes only."""
-            graph, _, selection = self.graphs[width]
-            hidden, scores, rows = self.io
+        def advance(self, lanes, busy, at, count):
+            """Step `lanes` `count` times: one, or the first few. Returns the new frames, of the `busy` lanes only."""
+            width = len(lanes)
+            if width == 1:
+                graph, selection = self.lanes[lanes[0]].graph, (ct.c_int * 1)(*lanes)
+                hidden, scores, rows = (v[lanes[0]:lanes[0] + 1] for v in self.io)
+            else:
+                graph, _, selection = self.graphs[width]
+                hidden, scores, rows = self.io
             for _ in range(count):
                 graph.replay()
                 if self.native.lib.drama3_step_selected(

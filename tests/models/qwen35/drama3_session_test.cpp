@@ -250,7 +250,7 @@ void check_batches(Handle& serial, const char* path, const std::vector<float>& r
             }
             const auto selected = [&](const int* idx, int size) { return drama3_step_selected(h.get(), idx, size, x, y, z, st); };
             int bad[] = {0, 0};
-            if (!selected(bad, 2) || !selected(nullptr, 2) || !selected(bad, 1) || !selected(bad, count + 1))
+            if (!selected(bad, 2) || !selected(nullptr, 2) || !selected(bad, 0) || !selected(bad, count + 1))
                 throw std::runtime_error("accepted invalid speech lanes");
             bad[1] = count;
             if (!selected(bad, 2)) throw std::runtime_error("accepted out-of-range speech lane");
@@ -261,8 +261,8 @@ void check_batches(Handle& serial, const char* path, const std::vector<float>& r
                     gpu(cudaMemcpyAsync(x, f.input.data(), rows_read * width * sizeof(float), cudaMemcpyHostToDevice, st));
                     check(drama3_prefill_lane(h.get(), 0, x, rows_read, y, z, st));
                 }
-                // Split the middle step into disjoint sets, then resume the original batch.
-                const int groups = (j == 1 && count >= 4) ? 2 : 1;
+                // Split the middle step into disjoint sets, then into single lanes, and resume the original batch.
+                const int groups = j != 1 ? 1 : pass ? count : count >= 4 ? 2 : 1;
                 for (int part = 0; part < groups; ++part) {
                     int idx[lanes], size = 0;
                     for (int i = part; i < count; i += groups) {

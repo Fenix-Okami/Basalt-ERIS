@@ -203,12 +203,6 @@ extern "C" int drama3_step_many(Drama3Session* h, const float* rows, float* hidd
     return step_lanes(h, nullptr, 0, rows, hidden, scores, stream);
 }
 
-extern "C" int drama3_step_selected(Drama3Session* h, const int* indices, int n, const float* rows,
-                                    float* hidden, float* scores, void* stream) {
-    if (!indices) return checked([] { require(false, "missing speech lane indices"); });
-    return step_lanes(h, indices, n, rows, hidden, scores, stream);
-}
-
 namespace {
 // Only the single-session entry points pass -1. A lane index always selects a batch.
 int slot_index(const Drama3Session* h, int lane) {
@@ -275,6 +269,13 @@ extern "C" int drama3_prefill_embeddings_cuda(Drama3Session* h, const float* row
 extern "C" int drama3_step_cuda(Drama3Session* h, const float* row, float* hidden, float* scores, void* stream) {
     return forward(h, nullptr, row, 1, false, hidden, scores, true, stream);
 }
+extern "C" int drama3_step_selected(Drama3Session* h, const int* indices, int n, const float* rows,
+                                    float* hidden, float* scores, void* stream) {
+    if (!indices) return checked([] { require(false, "missing speech lane indices"); });
+    if (n == 1) return forward(h, nullptr, rows, 1, false, hidden, scores, true, stream, *indices < 0 ? -2 : *indices);
+    return step_lanes(h, indices, n, rows, hidden, scores, stream);
+}
+
 extern "C" int drama3_prefill_lane(Drama3Session* h, int lane, const float* rows, int n,
                                    float* hidden, float* scores, void* stream) {
     return forward(h, nullptr, rows, n, true, hidden, scores, true, stream, lane < 0 ? -2 : lane);
