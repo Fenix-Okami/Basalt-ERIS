@@ -251,6 +251,12 @@ model::Result read_expert_uses(model::ModelSession& session, uint32_t* counts, s
     return {};
 }
 
+uint64_t expert_bytes(const model::ModelSession& session) {
+    const Model& m = dynamic_cast<const Session&>(session).m_;
+    const auto& g = m.g;
+    return (uint64_t) kernels::moe::blob_bytes(g.n_embd, g.moe_ff, g.moe_type) * g.moe_experts * m.w.layers.size();
+}
+
 model::Result step_feature_batch(model::ModelSession* const* sessions, int count, const int* pos, const FeatureRows& rows) {
     if (!sessions || !pos || count < 2 || count > kFeatureLanes || rows.count != count || rows.tokens || !rows.device || !rows.embeddings || !rows.hidden)
         return fail("invalid feature batch");

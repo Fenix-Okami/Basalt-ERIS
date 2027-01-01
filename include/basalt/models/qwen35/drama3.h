@@ -19,6 +19,8 @@ void drama3_load_progress(uint64_t* done, uint64_t* total);
 // How often the router chose each expert since the open: n must be 40 layers x 256 experts, in host memory.
 // Call it between steps, from the thread that makes them. It waits for no queued work.
 int drama3_expert_uses(Drama3Session* session, uint32_t* counts, int n);
+// The VRAM that the experts take.
+uint64_t drama3_expert_bytes(const Drama3Session* session);
 
 // Fixed-width CUDA batches share the backbone weights. Open 2..8 independent sessions or up to 16 for INT4.
 // Prefill each lane (0-based) with 1..context-1 rows before stepping. Inputs and outputs

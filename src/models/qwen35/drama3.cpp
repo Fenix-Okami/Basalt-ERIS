@@ -98,6 +98,10 @@ extern "C" int drama3_expert_uses(Drama3Session* h, uint32_t* counts, int n) {
     });
 }
 
+extern "C" uint64_t drama3_expert_bytes(const Drama3Session* h) {
+    return basalt::dense::expert_bytes(*h->started.sessions[0]);
+}
+
 static Drama3Session* open_sessions(const char* pack, int context, int device, int count) {
     using namespace basalt;
     Drama3Session* result = nullptr;

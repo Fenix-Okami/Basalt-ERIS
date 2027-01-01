@@ -72,6 +72,7 @@ public:
     Result features(const FeatureRows& rows);
     friend model::Result step_feature_batch(model::ModelSession* const*, int, const int*, const FeatureRows&);
     friend model::Result read_expert_uses(model::ModelSession&, uint32_t*, size_t);
+    friend uint64_t expert_bytes(const model::ModelSession&);
 
     int batch_rows() const override { return m_.rows; }
     Result decode_kept(model::ModelSession* const* sessions, const int* kept, int n) override;

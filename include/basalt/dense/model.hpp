@@ -206,6 +206,8 @@ model::Result step_feature_batch(model::ModelSession* const* sessions, int count
                                  const FeatureRows& rows);
 /// How often the router chose each expert since the start, [layers][experts] in host memory. Callable between steps.
 model::Result read_expert_uses(model::ModelSession& session, uint32_t* counts, size_t n);
+/// The bytes that all routed experts take in VRAM.
+uint64_t expert_bytes(const model::ModelSession& session);
 /// With the KV pool, once every session is made: the prompt workspaces placed, then the pool sized from the device memory
 /// left past `reserve` bytes and the spare the batch windows' graphs take; it holds one session of the whole context and the
 /// floor --kv-pool asks for the slots asked (kv_floor_shape) beside their graphs, or fails (core::kv_pool_context_refusal,

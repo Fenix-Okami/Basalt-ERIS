@@ -10,6 +10,7 @@ EXPORTS
     drama3_error
     drama3_load_progress
     drama3_expert_uses
+    drama3_expert_bytes
     drama3_prefill
     drama3_prefill_embeddings
     drama3_step

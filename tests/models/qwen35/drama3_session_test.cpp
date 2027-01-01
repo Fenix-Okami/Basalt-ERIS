@@ -338,12 +338,16 @@ int main(int argc, char** argv) try {
     std::vector<uint32_t> uses(40 * 256), before(uses.size());
     check(drama3_expert_uses(h.get(), before.data(), (int) before.size()));
     check(drama3_prefill(h.get(), ids, n, hidden.data(), logits.data()));
-    check(drama3_expert_uses(h.get(), uses.data(), (int) uses.size()));
-    for (int il = 0; il < 40; ++il) {
-        uint32_t chosen = 0;
-        for (int e = il * 256; e < (il + 1) * 256; ++e) chosen += uses[e] - before[e];
-        if (chosen != 8 * n) throw std::runtime_error("a layer's expert counters differ from eight choices a row");
-    }
+    const auto check_uses = [&](uint32_t rows_read) {
+        check(drama3_expert_uses(h.get(), uses.data(), (int) uses.size()));
+        for (int il = 0; il < 40; ++il) {
+            uint32_t chosen = 0;
+            for (int e = il * 256; e < (il + 1) * 256; ++e) chosen += uses[e] - before[e];
+            if (chosen != 8 * rows_read) throw std::runtime_error("a layer's expert counters differ from eight choices a row");
+        }
+    };
+    check_uses(n);
+    if (!drama3_expert_bytes(h.get())) throw std::runtime_error("the experts take no memory");
     if (!drama3_expert_uses(h.get(), uses.data(), 256)) throw std::runtime_error("accepted a wrong number of counters");
     uint64_t placed = 0, total = 0;
     drama3_load_progress(&placed, &total);
@@ -355,6 +359,7 @@ int main(int argc, char** argv) try {
     for (int i = prefix; i < n; ++i)
         check(drama3_step(h.get(), rows.data() + i * width, cached.data() + i * width, scores.data()));
     if (hidden != cached || logits != scores) throw std::runtime_error("cached feedback differs from the token prompt");
+    check_uses(2 * n);      // the prefix, then single steps
     if (!drama3_step(h.get(), rows.data(), cached.data(), scores.data()))
         throw std::runtime_error("accepted a step beyond the context");
     check_prefixes(h.get(), rows, hidden, logits);
