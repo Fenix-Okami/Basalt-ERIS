@@ -17,6 +17,7 @@ from serve.voices import Voices
 FORMATS = {"mp3": "audio/mpeg", "wav": "audio/wav", "flac": "audio/flac", "pcm": "application/octet-stream"}
 RATE = 44100
 DIRECTION = 200               # characters that say how to speak
+VOICES = {}                   # by folder
 
 
 class SpeechService(Service):
@@ -29,7 +30,8 @@ class SpeechService(Service):
         self.idle_unload_s = args.idle_unload or 0
         self.min_free_vram_mib = args.min_free_vram_mib or 0
         self.min_free_vram_wait_s = args.min_free_vram_wait or 0
-        self.voices = Voices(cfg["speech"], self.engine.encode)
+        # one manifest serves every speech model, so a voice saved with one is there for all
+        self.voices = VOICES.setdefault(cfg["speech"]["voice_folder"], Voices(cfg["speech"], self.engine.encode))
         self.admission = threading.Condition()
 
     def reasoning_entry(self):
@@ -221,7 +223,7 @@ def voices_response(handler, router, method, path, body=b""):
     """The saved voices of the speech model, under /v1/audio/voices."""
     svc = speech_service(router)
     if svc is None:
-        return handler._json(404, {"error": {"type": "invalid_request_error", "message": "no speech model is configured"}})
+        return handler._unsupported("/v1/audio")
     try:
         status, out = svc.voices.answer(method, path, body)
     except ValueError as e:

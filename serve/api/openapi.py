@@ -143,11 +143,18 @@ def _schemas() -> dict:
             "logprobs": {"type": "boolean"}, "top_logprobs": {"type": "integer", "maximum": 20},
             "grammar": {"type": "string"}, "grammar_schema": {"type": "object"}},
             "required": ["prompt"], "additionalProperties": True},
-        "SpeechRequest": {"type": "object", "required": ["model", "input"], "properties": {
-            "model": {"type": "string"}, "input": {"type": "string", "minLength": 1, "maxLength": 8192},
-            "voice": {"type": "string", "default": "auto"}, "seed": {"type": "integer", "minimum": 0},
+        "SpeechRequest": {"type": "object", "required": ["input"], "properties": {
+            "model": {"type": "string", "description": "without it, the speech model answers"},
+            "input": {"type": "string", "minLength": 1, "maxLength": 8192},
+            "voice": {"default": "auto", "description": "a voice, or one for each speaker in the text",
+                      "oneOf": [_ref("Voice"), {"type": "array", "items": _ref("Voice")}]},
+            "instructions": {"type": "string", "maxLength": 200, "description": "how to say it"}, "seed": {"type": "integer", "minimum": 0},
             "max_frames": {"type": "integer", "minimum": 1}, "speed": {"type": "number", "enum": [1]},
-            "response_format": {"type": "string", "enum": ["mp3", "wav", "pcm"], "default": "mp3"}}},
+            "response_format": {"type": "string", "enum": ["mp3", "wav", "flac", "pcm"], "default": "mp3"}}},
+        "Voice": {"oneOf": [{"type": "string"}, {"type": "object", "required": ["id"], "properties": {"id": {"type": "string"}}}]},
+        "NewVoice": {"type": "object", "required": ["name", "text", "audio"], "properties": {
+            "name": {"type": "string", "maxLength": 40}, "text": {"type": "string", "description": "the exact words of the recording"},
+            "audio": {"type": "string", "format": "byte", "description": "a WAV, FLAC or MP3 file in base64"}}},
         # /v1/completions/stream's first body line: what /v1/completions takes, less the prompt - the input
         # arrives as the lines after it. The raw samplers /v1/completions takes are taken as well.
         "SessionRequest": {"type": "object", "properties": {
@@ -377,13 +384,27 @@ def _paths() -> dict:
             out.update(extra)
         return out
 
+    voice_name = {"name": "name", "in": "path", "required": True, "schema": {"type": "string"}}
     return {
         "/v1/audio/speech": {"post": post(
             "Audio", "createSpeech", "synthesize speech with a configured audio model", "SpeechRequest",
-            {"responses": {"200": {"description": "Mono MP3, WAV or streamed signed little-endian PCM16 at 44100 Hz",
+            {"responses": {"200": {"description": "Mono MP3, WAV, FLAC or streamed signed little-endian PCM16 at 44100 Hz",
                                    "content": {mime: {"schema": {"type": "string", "format": "binary"}}
-                                               for mime in ("audio/mpeg", "audio/wav", "application/octet-stream")}},
+                                               for mime in ("audio/mpeg", "audio/wav", "audio/flac", "application/octet-stream")}},
                            "400": _err(), "401": _err(), "404": _err(), "503": _err()}})},
+        "/v1/audio/voices": {
+            "get": {"tags": ["Audio"], "summary": "the speech model's voices", "operationId": "listVoices",
+                    "responses": {"200": {"description": "the voices"}, "401": _err(), "404": _err()}},
+            "post": post("Audio", "createVoice", "save a voice from a recording and its words", "NewVoice",
+                         {"responses": {"201": {"description": "the voice"}, "400": _err(), "401": _err(), "404": _err(),
+                                        "409": _err(), "503": _err()}})},
+        "/v1/audio/voices/{name}": {"delete": {
+            "parameters": [voice_name], "tags": ["Audio"], "summary": "delete a saved voice", "operationId": "deleteVoice",
+            "responses": {"200": {"description": "deleted"}, "400": _err(), "401": _err(), "404": _err()}}},
+        "/v1/audio/voices/{name}/sample": {"get": {
+            "parameters": [voice_name], "tags": ["Audio"], "summary": "the recording of a saved voice", "operationId": "getVoiceSample",
+            "responses": {"200": {"description": "the recording", "content": {"audio/wav": {"schema": {"type": "string", "format": "binary"}}}},
+                          "400": _err(), "401": _err(), "404": _err()}}},
         "/v1/chat/completions": {"post": post(
             "Chat", "createChatCompletion", "one answer, streamed or not", "ChatRequest",
             {"parameters": [image_session_parameter],

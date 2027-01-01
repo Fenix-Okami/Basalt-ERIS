@@ -27,7 +27,8 @@ const gpuNames = (state, id) => modelGpus(state, id).map(g => shortGpu(g.name)).
    its fallback all use that rule ---- */
 const MIN_READ = 512;
 const readOf = x => (x.prompt_tokens || 0) - (x.reused || 0);
-const realRead = x => x.prompt_ms > 0 && readOf(x) >= MIN_READ;
+const spoken = x => x.path === "/v1/audio/speech";     // a speech request's prompt is one line of text, so any read counts
+const realRead = x => x.prompt_ms > 0 && readOf(x) >= (spoken(x) ? 1 : MIN_READ);
 const readRate = x => readOf(x) / (x.prompt_ms / 1000);
 // the server's best prefill; without one, the fastest real read among the listed requests
 function bestRead(best, reqs) {
@@ -153,6 +154,9 @@ const BTBar = (function () {
     return m.id === ((M && M.engine) || {}).model && (live.state === "reading" || live.state === "generating" || live.queued > 0);
   }
 
+  // what a speech model has no use for: its buttons are off, with this as their reason
+  const notForSpeech = speech => speech ? t("topbar.notForSpeech") : "";
+
   const startupFailed = () => (M && M.startup && M.startup.failed) || [];
 
   // a model row's icon buttons, each cyan (on) while its state holds, its tooltip the action a click takes: power (loaded:
@@ -172,7 +176,7 @@ const BTBar = (function () {
     // a model parked in RAM wakes through a load, which swaps it in beside the others
     const sleep = adapter ? null
       : asleep ? { act: "rwake", on: true, off: held || busy, title: why || (pend === "v1/load" || pend === "wake" ? ACT().wake[0] : t("topbar.wakeModel")) }
-      : { act: "rsleep", on: false, off: held || !loaded || busy, title: loaded ? why || word("sleep", t("topbar.sleepModel")) : t("topbar.sleepModel") };
+      : { act: "rsleep", on: false, off: held || !loaded || busy || !!m.speech, title: m.speech ? notForSpeech(true) : loaded ? why || word("sleep", t("topbar.sleepModel")) : t("topbar.sleepModel") };
     return { power, sleep };
   }
 
@@ -267,7 +271,7 @@ const BTBar = (function () {
   function sharePop(v) {
     const can = !v.off && !v.none && !!shareData();
     return pp(" r sm", `<button type="button" class="mi" data-k="s:best" data-act="best"${can ? "" : ` disabled title="${esc(t("topbar.shareNeeds"))}"`}><span class="tx">${esc(t("topbar.bestSession"))}</span></button>`
-      + `<button type="button" class="mi" data-k="s:bench" data-act="bench"><span class="tx">${esc(t("topbar.bench"))}</span></button>`, t("topbar.share"));
+      + `<button type="button" class="mi" data-k="s:bench" data-act="bench"${M && M.speech ? ` disabled title="${esc(notForSpeech(true))}"` : ""}><span class="tx">${esc(t("topbar.bench"))}</span></button>`, t("topbar.share"));
   }
   const brand = `<a class="brand" href="./" data-view="console" data-k="brand"><img src="web/mark.svg" alt=""><span class="wordmark" dir="ltr">Basalt<span>-ERIS</span></span></a>`;
   function markup() {
@@ -283,14 +287,17 @@ const BTBar = (function () {
     const modelBtn = `<button type="button" class="t" data-s="${v.s || "idle"}" data-k="model" data-dd="model" aria-haspopup="dialog" aria-expanded="${open === "model"}"${v.off || !v.models.length ? " disabled" : ""} title="${esc(v.tip || nm)}">${name}${word}${v.off || !v.models.length ? "" : ICO.down}</button>`;
     const n = !v.off && v.count > 0 ? `<span class="cnt">${v.count}</span>` : "";
     const cur = p => p === page ? ' aria-current="page"' : "";
+    // the Voices page, where a configured model speaks
+    const voices = page === "voices" || (M && (M.models || []).some(m => m.speech)) ? `<a href="voices" data-view="voices"${cur("voices")}>${esc(t("topbar.voices"))}</a>` : "";
     // one of the bar's icons: `attrs` say what a press does, a menu of its own (`pop`) hangs under it
     const icon = (k, label, svg, attrs, cls = "") => `<button type="button" class="tb${cls}" data-k="${k}" ${attrs} title="${esc(label)}" aria-label="${esc(label)}">${svg}</button>`;
     const menu = (k, label, svg, pop) => `<div class="dd"${open === k ? " data-open" : ""}>${icon(k, label, svg, `data-dd="${k}" aria-haspopup="menu" aria-expanded="${open === k}"`)}${open === k ? pop(v) : ""}</div>`;
+    const noChat = notForSpeech(M && M.speech);
     const chatOpen = typeof BTChat !== "undefined" && !!BTChat && BTChat.isOpen();
     return `<div class="signature">${brand}${verTag()}</div><span class="sep"></span>`
-      + `<nav class="nav" aria-label="${esc(t("topbar.pages"))}"><a href="./" data-view="console"${cur("console")}>${esc(t("topbar.console"))}</a><a href="api-monitor" data-view="requests"${cur("requests")}>${esc(t("topbar.requests"))}${n}</a></nav>`
+      + `<nav class="nav" aria-label="${esc(t("topbar.pages"))}"><a href="./" data-view="console"${cur("console")}>${esc(t("topbar.console"))}</a><a href="api-monitor" data-view="requests"${cur("requests")}>${esc(t("topbar.requests"))}${n}</a>${voices}</nav>`
       + `<span class="grow"></span><div class="dd model"${open === "model" ? " data-open" : ""}>${modelBtn}${open === "model" ? modelPop(v) : ""}</div><span class="sep"></span>`
-      + `<div class="tools">${icon("chat", t("topbar.chat"), ICO.chat, `data-act="chat" aria-expanded="${chatOpen}" aria-controls="chat"`)}${menu("share", t("topbar.share"), ICO.share, sharePop)}`
+      + `<div class="tools">${icon("chat", t("topbar.chat") + (noChat && `: ${noChat}`), ICO.chat, `data-act="chat" aria-expanded="${chatOpen}" aria-controls="chat"${noChat && ' aria-disabled="true"'}`)}${menu("share", t("topbar.share"), ICO.share, sharePop)}`
       + (restart ? icon("restart", t("topbar.restart"), ICO.restart, 'data-act="config" aria-haspopup="dialog"', Date.now() - restart < 500 ? " rs in" : " rs") : "")
       + `${icon("config", t("cfg.title"), ICO.cog, 'data-act="config" aria-haspopup="dialog"')}${menu("more", t("topbar.menu"), ICO.dots, morePop)}</div>`;
   }

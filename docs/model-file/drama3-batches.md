@@ -1,8 +1,8 @@
 # Drama 3 offline batch client
 
 Build the [speech library](drama3.md#build) and use the [batch calls](drama3.md#independent-speech-batches)
-on a single nonblocking CUDA stream. This interface belongs to the native library. The HTTP
-worker accepts one speech request at a time.
+on a single nonblocking CUDA stream. This interface belongs to the native library. The
+[speech server](drama3.md#serve-alongside-chat) builds on it: separate requests share a batch.
 
 ## Drain a group
 

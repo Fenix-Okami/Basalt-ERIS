@@ -1,13 +1,13 @@
 # The web console
 
 The server's address opens the console. The live numbers and the tabs are on [the stats page](running.md#the-stats-page);
-this page covers the rest: the top bar, the chat, Salty, the Benchmark, the Share card, pricing and totals and the Requests
-page. With `--web-port`, the console and the Requests page answer on the page's own port, not the API's
+this page covers the rest: the top bar, the chat, Salty, the Benchmark, the Share card, pricing and totals, the Requests
+page and the Voices page. With `--web-port`, the pages answer on the page's own port, not the API's
 ([its own port](running.md#the-page-on-its-own-port---web-port)).
 
 ## The top bar
 
-From the left: the version, the two pages (Console and Requests, with a count of the requests running), the model control, then
+From the left: the version, the pages (Console, Requests with a count of the requests running, and Voices where a model speaks), the model control, then
 the icons: Chat, Share, the cogwheel and the `...` menu.
 
 - **The model control** names the model, with its state as the colour of its outline; its menu lists every configured model with a power icon (load or
@@ -15,6 +15,7 @@ the icons: Chat, Share, the cogwheel and the `...` menu.
   place of the power and sleep icons: they share their base model's engine. Each row has a facts line, the context, the cards and an icon
   for image or video input, with the KV type and slots in its tooltip; click the name to copy it. Unload and Sleep are off, with
   the reason, while the model has a request running or queued. With several loaded, the control counts them.
+  While the page shows a speech model, Chat, Benchmark and the pricing dialog are off, and so is Sleep in its row.
 - **The cogwheel** opens the [config editor](#the-config-editor). A yellow arrow beside it says that the config file sets something
   the server did not start with; it goes with the next restart, or when the file is changed back.
 - **`...`:** the server's address, with a copy button, Show Salty (he stands in the [chat](#salty)), and the language, one of the
@@ -202,6 +203,8 @@ read it:
 - **Request:** the body as it arrived.
 - **Response:** the JSON body the server replied with; a streamed reply has one only if it failed, and its text is under Read.
 
+A speech request has only Read, with its text, voice, direction and audio, and Request. The server keeps the newest 64 MB of audio.
+
 Keys: `j`/`k` or the arrows step through the list, the number keys pick the view, `c` copies it, `/` filters by id, path or model.
 All, Active and Errors filter the list. The server keeps each model's recent requests in memory until it restarts, long
 fields cut; Clear all empties it.
@@ -211,3 +214,15 @@ details. It shows the tool `name` (up to 240 characters) and the last 2,048 char
 is true, the beginning of the arguments is missing. This text is **unvalidated** (`unvalidated: true`) and may be
 incomplete or rejected. Never execute it. The preview disappears when the call ends and stays out of the request
 list, history and client streams. Only validated calls enter `tool_calls`.
+
+## The Voices page
+
+Voices in the top bar (`/voices`) appears where a configured model speaks, such as
+[Drama 3](model-file/drama3.md#serve-alongside-chat). Type a text, pick a voice and press Speak or Ctrl+Enter.
+
+- **The direction field** above the text says how all of it should sound, in your own words.
+- **Tags** put a sound such as `[sighs]` at the cursor, or a manner such as `<whisper>` around the selected words.
+- **Settings** has the saved voices and the seed. New voice adds one from a sound file or the microphone, with the exact words.
+  A browser offers the microphone only on this computer or over HTTPS.
+- **History** has the takes, newest first, with a player and a download. It lasts until the page is reloaded.
+- **Guide** explains the above, with examples to try.

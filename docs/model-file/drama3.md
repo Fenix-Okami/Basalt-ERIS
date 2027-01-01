@@ -141,8 +141,8 @@ for feedback composition.
 
 ### Independent speech batches
 
-Use the native library for offline batches. The HTTP speech worker still processes one
-request at a time. A batch advances one audio frame per lane in a single backbone pass.
+Use the native library directly for offline batches. The speech server batches separate requests
+[by itself](#serve-alongside-chat). A batch advances one audio frame per lane in a single backbone pass.
 The sessions share weights, with separate attention caches, convolution history and
 Gated DeltaNet state. Allocate context for the longest prompt plus the maximum number
 of rounds, including any read-ahead after EOS.
@@ -183,9 +183,9 @@ replaces the checkpoint. A regular prefill invalidates it. Unloading frees it.
 
 ## Serve alongside chat
 
-Build the shared library above and install a compatible speech worker separately. Basalt manages
-the worker's lifetime, queue and GPU admission. The worker owns the tokenizer, speech tower,
-backbone session and waveform codec. The server has no dependency on their Python packages.
+Build the shared library above. The speech worker, `src/models/qwen35/drama3_worker.py`, runs in a Python of its own, which
+has PyTorch and the packages of Fish's runtime. Basalt manages its lifetime, queue and GPU admission. The worker owns the
+tokenizer, speech tower, backbone session and waveform codec. The server has no dependency on their Python packages.
 
 1. Add the backbone as a model entry with its own alias and `speech` set to true in the
    [v2 configuration](../configuration/index.md). Select GPU 0. Omit chat engine flags on that
@@ -193,28 +193,42 @@ backbone session and waveform codec. The server has no dependency on their Pytho
 2. Place the operator-owned `basalt-speech.json` beside the engine executable. The required file
    paths are `python` (worker interpreter), `worker` (speech entry point), `pack` (the same
    backbone), `library` (backbone shared library), `tower`, `codec` (weights) and `bridge`
-   (codec shared library). Relative paths resolve from the manifest directory. Optional fields
-   are `cuda` (toolkit directory), `context` (64 to 4096 rows, default 4096) and `voices`
-   (alias to saved voice file). To serve two quantizations with the same embedding table,
+   (codec shared library). The runtime's `batched-audio` library stands beside `library`. Relative paths resolve from the manifest directory. Optional fields
+   are `cuda` (toolkit directory), `context` (64 to 4096 rows, default 4096), `batch_size`
+   (requests spoken at once: 2, 4, 8, 12 or 16, default 8), `runtime` (the folder of the worker's
+   Python modules, default the worker's own), `voices` (alias to saved voice file) and `voice_folder`
+   (where voices saved over HTTP go, default `saved-voices` beside the manifest). To serve two quantizations with the same embedding table,
    prompt settings, tower and codec, list the other backbone paths in `additional_packs`
    in the manifest. Each must be beside `pack` and registered as its own speech model.
    Confirm the shared weights match before using the same directory. Only install trusted runtimes. Keep machine paths and voices local.
 3. Check `GET /v1/models` for the entry with audio output. It advertises the accepted voice
-   names and formats. Send `POST /v1/audio/speech` with its exact `model` alias and a nonempty
-   `input`. The optional `voice` defaults to `auto`. The worker accepts `seed`, `max_frames`
-   and `response_format`. Only normal speed is supported.
-4. MP3 and WAV return the finished file, sample rate, seed, frame count and stop reason.
+   names and formats. Send `POST /v1/audio/speech` with a nonempty `input`, as to OpenAI's API. `model` is the entry's alias,
+   and without it the speech model answers. Each request has its own optional `voice`, `instructions` (how to say it, up to
+   200 characters), `seed`, `max_frames` and `response_format` (`mp3`, `wav`, `flac` or `pcm`). `voice` is a name or
+   `{"id": name}`, or a list of them, whose first is `<|speaker:0|>` in the text, the next `<|speaker:1|>` and so on. Without
+   one the model speaks in a voice of its own. Only normal speed is supported. Requests that arrive while others
+   speak join them in a free lane. The rest wait in order.
+4. MP3, WAV and FLAC return the finished file, sample rate, seed, frame count and stop reason.
    Check `X-Audio-End` for `length` on a truncated take. PCM streams mono signed 16-bit
    little-endian samples at 44,100 Hz and ends when the connection closes. The most recent
    speech timings appear under `speech.last` in `GET /v1/status` while speech is selected.
 5. Send a normal chat request naming a language model to swap. Use `POST /v1/unload` with
-   the speech alias to release the device or set an idle timeout. A cancelled stream retires
-   the worker to prevent pending bytes from reaching a later request.
+   the speech alias to release the device or set an idle timeout. A request whose client leaves frees its lane, and the others go on.
 
-The worker reads newline-delimited JSON on stdin. It answers the initial `load` object with
-`{"ready":1}`. Each reply is one JSON line followed by exactly `size` bytes (zero by default).
-PCM uses `chunk` messages before a final `done` with `stats`. Encoded audio travels with
-`done`. A rejected input has `error` set to `input`. EOF releases the worker.
+### Saved voices
+
+A voice is a recording of one person and its exact words, under a name. The console's [Voices page](../console.md#the-voices-page)
+adds, plays and deletes them, as do these routes. They take the server's API key.
+
+| Request | What it does |
+|---|---|
+| `GET /v1/audio/voices` | Lists the voices. Those of the manifest have `built_in` set, and can't be played or deleted. |
+| `POST /v1/audio/voices` | Saves one from `{"name", "text", "audio"}`, with the WAV, FLAC or MP3 file in base64. |
+| `GET /v1/audio/voices/NAME/sample` | The recording, as WAV. |
+| `DELETE /v1/audio/voices/NAME` | Deletes it. |
+
+Saving needs Fish's `codec.pth` beside the pack. It runs on the CPU in a process of its own, so the card's model stays loaded.
+Use only voices whose owner has agreed.
 
 ## Validate
 

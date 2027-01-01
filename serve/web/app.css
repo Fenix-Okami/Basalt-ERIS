@@ -100,6 +100,7 @@ td, th, .v, .num { font-family: var(--font-mono); font-variant-numeric: tabular-
 .top .tb { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 6px; color: var(--fg-2); }
 .top .tb:hover { color: var(--fg); background: var(--surface); }
 .top .tb[aria-expanded="true"] { color: var(--accent); }
+.top .tb[aria-disabled="true"], .top .tb[aria-disabled="true"]:hover { color: var(--fg-2); background: none; opacity: .4; cursor: default; }
 .top .tb .ic { width: 19px; height: 19px; stroke-width: 1.7; }
 .top .tb.rs, .top .tb.rs:hover { color: var(--warn); }   /* the config waits for a restart */
 .top .tb.rs.in { animation: rsin .4s ease; }
@@ -318,6 +319,7 @@ main { flex: 1; min-height: 0; display: flex; flex-direction: column; width: 100
 .rq-main h3:not(:first-child), .rq-side h3:not(:first-child) { margin-top: 24px; }
 .qnone { font: 400 var(--fs-meta)/1 var(--font-sans); color: var(--fg-3); padding: 2px 0; }
 .qsum { display: flex; gap: 24px; margin-bottom: 8px; font: 400 var(--fs-meta)/1 var(--font-mono); color: var(--fg-2); }
+td.say { max-width: 0; width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .qsum b { color: var(--fg); font-weight: 500; }
 table { width: 100%; border-collapse: collapse; }
 th { padding: 6px 12px 8px 0; text-align: left; font: 400 var(--fs-meta)/1 var(--font-sans); color: var(--fg-3); white-space: nowrap; }
@@ -638,7 +640,8 @@ a.tot { color: inherit; text-decoration: none; }
 }
 
 /* ---------- pricing and totals: the dialog the totals line opens ---------- */
-.tot:hover, .tot:hover b { color: var(--fg); }
+.tot:disabled { cursor: default; }
+.tot:hover:not(:disabled), .tot:hover:not(:disabled) b { color: var(--fg); }
 .price { width: min(480px, calc(calc(100 * var(--vw)) - 32px)); padding: 0; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); color: var(--fg);
   box-shadow: 0 28px 72px rgba(0, 0, 0, .6); }
 .price::backdrop { background: rgba(4, 13, 26, .6); backdrop-filter: blur(3px); }
@@ -738,6 +741,7 @@ a.tot { color: inherit; text-decoration: none; }
 .mon-turn .role { padding-top: 3px; font: 500 12px/1.3 var(--font-mono); color: var(--fg-3); text-transform: uppercase; letter-spacing: .1em; overflow-wrap: anywhere; }
 .mon-turn .role small { display: block; margin-top: 6px; font: 400 12px/1.3 var(--font-mono); text-transform: none; letter-spacing: 0; font-variant-numeric: tabular-nums; }
 .mon-turn .role.hot { color: var(--accent); }
+.mon-turn audio { display: block; width: 100%; max-width: 460px; }
 .mon-turn .role.err { color: var(--err); }
 .mon-turn .role + .mon-note { margin: 0; }
 .mon-turn .txt { font: 400 14px/1.7 var(--font-sans); color: var(--fg); white-space: pre-wrap; overflow-wrap: anywhere; }

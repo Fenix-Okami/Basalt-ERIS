@@ -41,7 +41,7 @@ class Voices:
             except (OSError, ValueError, KeyError, TypeError, AttributeError):
                 about = {"text": "", "seconds": None}        # the worker says what is wrong with it once it is used
             self.voices[name.casefold()] = {"name": name, **about, "built_in": True, "path": path}
-        for path in sorted(self.folder.glob("[!.]*/voice.json")):
+        for path in sorted(self.folder.glob("*/voice.json")):
             try:
                 self._add(path.parent)
             except (OSError, ValueError, KeyError, TypeError) as e:
@@ -109,23 +109,25 @@ class Voices:
             with self.lock:
                 if name.casefold() in self.voices:
                     raise FileExistsError(name)
-            key = secrets.token_hex(6)
-            part = self.folder / f".{key}"       # the voice appears complete or not at all
-            part.mkdir(parents=True)
+            folder = self.folder / secrets.token_hex(6)
+            folder.mkdir(parents=True)
             try:
-                seconds = self.encode(recording, part, text)
+                seconds = self.encode(recording, folder, text)
                 info = {"name": name, "text": text, "seconds": round(seconds, 1), "created": int(time.time())}
-                (part / "voice.json").write_text(json.dumps(info, ensure_ascii=False, indent=1), encoding="utf-8")
-                folder = part.rename(self.folder / key)
-            finally:
-                shutil.rmtree(part, ignore_errors=True)
-            return self._add(folder)
+                # last, as a folder without it is no voice. Windows may refuse to rename a folder with new files
+                (folder / "voice.json").write_text(json.dumps(info, ensure_ascii=False, indent=1), encoding="utf-8")
+                return self._add(folder)
+            except BaseException:
+                shutil.rmtree(folder, ignore_errors=True)
+                raise
 
     def delete(self, name):
         voice = self._saved(name)
+        folder = Path(voice["path"]).parent
+        (folder / "voice.json").unlink(missing_ok=True)        # first, as a folder without it is no voice
         with self.lock:
             self.voices.pop(voice["name"].casefold(), None)
-        shutil.rmtree(Path(voice["path"]).parent)
+        shutil.rmtree(folder)
 
     def answer(self, method, path, body=b""):
         """(status, JSON object or WAV bytes) for a request under ROUTE."""
