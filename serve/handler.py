@@ -34,6 +34,7 @@ from serve.handler_raw import RawRoutes, stream_request
 from serve.handler_server import Server, _server, listen_socket, serve_http
 from serve.api.openapi import docs_page, spec as openapi_spec
 from serve.image_ids import owner as image_owner
+from serve.voices import BODY_MAX as VOICE_BODY_MAX, ROUTE as VOICES
 
 
 # Routes that answer only a POST. A GET on one is a client that probed the address (a connectivity check from an
@@ -58,7 +59,7 @@ NOT_IMPLEMENTED_FAMILIES = (
 def unimplemented_family(path: str) -> str | None:
     """The OpenAI family `path` belongs to that this server does not implement, or None.  Segment-wise: `/v1/files`
     answers for `/v1/files/file-1/content` and not for `/v1/filestore`."""
-    if path == "/v1/audio/speech":
+    if path == "/v1/audio/speech" or path == VOICES or path.startswith(VOICES + "/"):
         return None
     return next((f for f in NOT_IMPLEMENTED_FAMILIES if path == f or path.startswith(f + "/")), None)
 # The model's routes outside /v1/: like /v1/*, a foreign page's POST to one is refused when the server has no API key
@@ -111,7 +112,7 @@ V1_V1_ALIASES = {"/v1/v1/messages": "/v1/messages", "/v1/v1/messages/count_token
 # checks answer on both: a proxy in front of the API reads them as much as a watcher of the page does.
 WEB_PATHS = frozenset({
     "", "/api-monitor", "/status",
-    "/api/state/stream", "/api/logs", "/api/logs/stream", "/api/monitor", "/api/monitor/clear",
+    "/api/state/stream", "/api/logs", "/api/logs/stream", "/api/monitor", "/api/monitor/audio", "/api/monitor/clear",
     "/api/pricing", "/api/totals-reset", "/api/docs/search", "/api/docs/read", "/api/salty/config",
     "/api/salty/propose", "/api/salty/save", *CONFIG_ROUTES,
     "/load", "/unload", "/sleep", "/wake", "/pause", "/models/load", "/models/unload",
@@ -295,7 +296,8 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                                  f"web pages of {origin} may not use this server without an API key; start the server with --api-key KEY, "
                                  f"or add the page's host with --allowed-host (or its origin with --cors-origin)"}})
                 return True
-            if not self._is_json_content_type():
+            # a form can only POST; a page's DELETE asks for this origin's permission first
+            if self.command == "POST" and not self._is_json_content_type():
                 self._json(415, {"error": {"message": "send application/json"}})
                 return True
             return False
@@ -358,7 +360,7 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
             else:
                 return
             self.send_header("Access-Control-Allow-Origin", allow)
-            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
             # echo the requested headers: "*" does not cover Authorization
             asked = (self.headers.get("Access-Control-Request-Headers") or "").strip()
             if not asked or len(asked) > 4096 or not _CORS_HEADER_RE.fullmatch(asked):
@@ -455,6 +457,20 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
             self._json(401, {"error": {"type": "authentication_error", "message": "missing or wrong API key"}})
             return False
 
+        def _bytes(self, body: bytes, ctype: str) -> None:
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Cache-Control", "no-store")
+            self._cors()
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _voices(self, path, body=b"") -> None:
+            """The speech model's voices: GET, POST and DELETE under /v1/audio/voices."""
+            from serve.service_speech import voices_response
+            voices_response(self, router, self.command, path, body)
+
         def _html(self, body: bytes) -> None:
             """A page of this server. Another site's page may not frame it: its buttons control the model."""
             self.send_response(200)
@@ -509,6 +525,16 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                 if rid is not None and data is None:
                     return self._json(404, {"error": {"message": "request not found"}})
                 return self._json(200, data)
+            if path == "/api/monitor/audio":
+                if self._authorized():
+                    rid = parse_qs(urlsplit(self.path).query).get("id", [""])[0]
+                    found = next((a for a in (s.monitor.audio_of(rid) for s in router.services) if a), None)
+                    self._bytes(*found) if found else self._json(404, {"error": {"message": "the audio is gone"}})
+                return
+            if path == VOICES or path.startswith(VOICES + "/"):
+                if self._authorized():
+                    self._voices(path)
+                return
             if path == "/metrics":
                 if self._authorized():
                     qs = parse_qs(urlsplit(self.path).query)
@@ -586,6 +612,15 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                     self._unsupported(family)
 
         @starting_guard
+        def do_DELETE(self):
+            path = request_path(self.path)
+            if not _serves(path, surface) or not path.startswith(VOICES + "/"):
+                self._drain_body()
+                return self._json(404, {"error": {"message": "not found"}})
+            if self._authorized() and not self._foreign_page():
+                self._voices(path)
+
+        @starting_guard
         def do_POST(self):
             path = request_path(self.path)   # clients post /v1/messages?beta=true
             if not _serves(path, surface):
@@ -633,6 +668,8 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                 body_limit = CONTROL_BODY_MAX if own_what is not None else None
                 if path == "/v1/completions/stream":
                     req, stream_lines = stream_request(self)     # the first NDJSON line; the rest streams in
+                elif path == VOICES:
+                    return self._voices(path, self._body(VOICE_BODY_MAX))
                 else:
                     req, stream_lines = _json_object(self._body(body_limit) or b"{}"), None
                 if path in ("/api/salty/propose", "/api/salty/save"):
@@ -807,7 +844,11 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                     "/tokenize", "/detokenize", "/apply-template", "/v1/completions", "/v1/completions/stream",
                     "/api/v1/generate", "/api/extra/generate/stream", "/api/extra/tokencount")
                 router.await_model(requested)                # a model still being registered is waited for, bounded
-                self.svc = router.shown() if raw_model_optional else router.service_for(requested)
+                if path == "/v1/audio/speech" and requested is None:
+                    from serve.service_speech import speech_service
+                    self.svc = speech_service(router)
+                else:
+                    self.svc = router.shown() if raw_model_optional else router.service_for(requested)
                 if self.svc is None and path != "/v1/audio/speech" and router.one_name and isinstance(requested, str) and requested.strip():
                     # One model loaded: the name cannot route anywhere else, so an unknown one is still served by it,
                     # as Strata and llama.cpp's single-model servers do (#456). The reply names the served model, never

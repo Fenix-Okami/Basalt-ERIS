@@ -19,6 +19,7 @@ TOOL_PARAMS = 64               # parameters kept per tool
 TOOL_TEXT = 240                # characters of a tool's or parameter's description, one line
 TOOL_PREVIEW = 2048           # last characters of an unfinished call, on a live detail poll only
 TOOL_CALLS = 64                # tool calls kept per request
+AUDIO_BYTES = 64 << 20         # spoken replies kept, per model; the oldest go first
 
 
 def _truncate(value: str) -> tuple[str, bool]:
@@ -131,7 +132,7 @@ class Monitor:
         self.lock = svc.status_lock
 
     # ------------------------------------------------------------------ lifecycle
-    def begin(self, path: str, req: dict):
+    def begin(self, path: str, req: dict, **fields):
         try:
             raw = json.dumps(req, ensure_ascii=False, indent=2)
         except (TypeError, ValueError):
@@ -150,7 +151,7 @@ class Monitor:
                   "tool_calls": [], "tool_calls_truncated": False, "_slots": {},
                   "error": None, "http_status": None, "usage": {}, "timings": {},
                   "wallclock_s": None, "first_token_s": None,
-                  "_clock": time.perf_counter(), "_cleared": False,
+                  "_clock": time.perf_counter(), "_cleared": False, **fields,
                   "_bufs": {"output": _TextBuf(), "reasoning": _TextBuf(), "calls": []}}
         with self.lock:
             self.records.append(record)
@@ -213,6 +214,41 @@ class Monitor:
             with self.lock:
                 if not record["timings"]:
                     record["timings"] = dict(timings)
+
+    def note(self, **fields):
+        """Set fields of this request's record."""
+        record = getattr(self.trace, "record", None)
+        if record is not None:
+            with self.lock:
+                record.update(fields)
+
+    def first_sound(self):
+        """This request began to speak."""
+        record = getattr(self.trace, "record", None)
+        if record is not None and record["first_token_s"] is None:
+            self.note(state="generating", first_token_s=round(time.perf_counter() - record["_clock"], 3))
+
+    def audio(self, data: bytes, mime: str):
+        """Keep the spoken reply of this request for the page's player."""
+        if getattr(self.trace, "record", None) is None:
+            return
+        self.note(audio=True, _audio=(data, mime))
+        with self.lock:
+            left = AUDIO_BYTES
+            for record in reversed(self.records):
+                if record.get("audio"):
+                    left -= len(record["_audio"][0])
+                    if left < 0:
+                        record.update(audio=False, _audio=None)
+
+    def audio_of(self, request_id):
+        """(bytes, MIME type) of a request's spoken reply, None when it has none."""
+        with self.lock:
+            return next((r["_audio"] for r in self.records if r["id"] == request_id and r.get("audio")), None)
+
+    def fail(self, message: str):
+        """This request ended without a JSON reply that says why."""
+        self.note(state="error", error={"message": message})
 
     def finish(self):
         """Close this request's record; safe to call more than once."""

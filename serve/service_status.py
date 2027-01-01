@@ -112,6 +112,7 @@ class ServiceStatus:
                        for st in running}
             queue = [{"api": st.get("api"), "model": st.get("model"), "prompt_tokens": st.get("prompt_tokens"),
                       **request_fields(self.slot_requests.get(id(st)) or st.get("live")),
+                      **({"text": st["text"]} if "text" in st else {}),          # what a speech request will say
                       "waited_s": round(now - (st.get("started") or now), 1)}
                      for st in waiting + sorted(self.waiting.values(), key=lambda w: w["started"])]
             last = {k: dict(v) for k, v in self.slot_last.items()}
